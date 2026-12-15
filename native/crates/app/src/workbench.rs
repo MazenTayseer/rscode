@@ -813,6 +813,7 @@ impl Render for Workbench {
             .child(self.cross_window_drag(cx))
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.repeat_modifiers_changed(event.modifiers);
+                workbench.keybindings_editor_modifiers_changed(event.modifiers, window, cx);
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
                 workbench.menubar_modifiers_changed(event.modifiers, window, cx);
