@@ -678,14 +678,7 @@ impl Workbench {
 
     /// `DefineKeybindingWidget.define`: the widget takes the focus and records until Enter, Escape or a blur.
     pub(super) fn show_define_widget(&mut self, row: Option<(Entry, bool)>, window: &mut Window, cx: &mut Context<Self>) {
-        let blink = cx.spawn_in(window, async move |workbench, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-                if workbench.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-            }
-        });
+        let blink = Self::caret_blink_task(window, cx);
         let caret_moved = cx.background_executor().now();
         let editor = &mut self.keybindings_editor;
         editor.define = Some(Define { row, chords: Vec::new(), caret_moved, _blink: blink });
@@ -1596,9 +1589,9 @@ impl Workbench {
         }
         let input_border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or(transparent()) };
         // keybindingWidgets.ts: the widget's KeybindingsSearchWidget is a centered native input, so its caret blinks
-        // after the recorded keys, at a 1s period from the last key. A screenshot hides carets.
+        // after the recorded keys.
         let since_moved = cx.background_executor().now().saturating_duration_since(define.caret_moved);
-        let caret_on = focused && !self.input_carets_hidden && (since_moved.as_millis() / 500) % 2 == 0;
+        let caret_on = focused && self.native_caret_on(since_moved);
         let foreground = self.foreground_or("input.foreground");
         let caret = div().debug_selector(|| "define-keybinding-caret".into()).w(px(1.)).h(px(17.)).when(caret_on, |caret| caret.bg(foreground));
         let input = div()
