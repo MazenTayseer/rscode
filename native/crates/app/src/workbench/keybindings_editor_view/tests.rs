@@ -359,3 +359,23 @@ fn translated_shortcut_conflicts_keep_the_recorded_chord_and_command() {
         Some("2 existing commands have this keybinding")
     );
 }
+
+/// keybindingWidgets.ts: the define widget's input is a native input with `text-align: center`, so its caret sits in
+/// the middle of the empty box and follows the recorded keys.
+#[gpui::test]
+fn the_define_widget_caret_follows_the_recorded_keys(cx: &mut TestAppContext) {
+    let (workbench, cx, _file) = keybindings_editor_window(cx, "define-caret", "");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-s"));
+    cx.simulate_input("copy");
+    filter(cx);
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-down"));
+    cx.simulate_keystrokes("enter");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.is_some()), "Enter opens the define widget");
+    let input = cx.debug_bounds("define-keybinding-input").expect("the define widget has its input");
+    let empty = cx.debug_bounds("define-keybinding-caret").expect("the define widget's input has a caret");
+    assert_eq!(empty.size.width, gpui::px(1.));
+    assert!((empty.center().x - input.center().x).abs() < gpui::px(1.), "the empty input centers its caret");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k"));
+    let recorded = cx.debug_bounds("define-keybinding-caret").unwrap();
+    assert!(recorded.origin.x > empty.origin.x + gpui::px(10.), "the caret follows the recorded keys");
+}
