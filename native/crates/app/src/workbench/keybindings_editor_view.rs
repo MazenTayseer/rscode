@@ -227,8 +227,7 @@ impl KeybindingsEditor {
     }
 }
 
-/// `printKeybinding` of `KeybindingsSearchWidget`: a third chord starts over. GPUI reports no key down for a lone
-/// modifier, so the incomplete chord upstream replaces never shows.
+/// `printKeybinding` of `KeybindingsSearchWidget`: a third chord starts over.
 pub fn record_chord(chords: &mut Vec<Chord>, chord: Chord) {
     // A chord with no dispatch string (a lone modifier) is incomplete: the next key replaces it.
     if let Some(last) = chords.last_mut().filter(|last| last.dispatch().is_none()) {
@@ -638,6 +637,11 @@ impl Workbench {
     /// `ctrl+shift`) that the next key replaces; a modifier going up records nothing, as upstream listens to keydown only.
     pub(super) fn keybindings_editor_modifiers_changed(&mut self, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) {
         let held = std::mem::replace(&mut self.keybindings_editor.held, modifiers);
+        // Only the recorders take a modifier: a press anywhere else returns before building a chord.
+        let editor = &self.keybindings_editor;
+        if !editor.define_focus.is_focused(window) && !editor.search_focus.is_focused(window) {
+            return;
+        }
         let pressed = [(modifiers.control && !held.control, "control"), (modifiers.shift && !held.shift, "shift"), (modifiers.alt && !held.alt, "alt"), (modifiers.platform && !held.platform, "platform")];
         let Some((_, key)) = pressed.into_iter().find(|(down, _)| *down) else { return };
         let chord = Chord::from_keystroke(&gpui::Keystroke { modifiers, key: key.to_string(), key_char: None });
