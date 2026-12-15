@@ -379,7 +379,13 @@ fn parse_chord(input: &str) -> (Option<Chord>, String) {
     if let Some(scan_code) = key.strip_prefix('[').and_then(|key| key.strip_suffix(']')) {
         let key = SCAN_CODES.iter().find(|(name, _)| *name == scan_code).map(|(_, key)| *key);
         let scan_code = SCAN_CODE_INFO.iter().position(|(name, _)| name.to_lowercase() == scan_code);
-        return (key.map(|key| Chord { key, scan_code, ..chord }), remains);
+        // keybindingParser.ts: any scan code makes a `ScanCodeChord`, those with no US key code too (IntlRo, IntlYen).
+        let chord = match (key, scan_code) {
+            (key, Some(scan_code)) => Some(Chord { key: key.unwrap_or(0), scan_code: Some(scan_code), ..chord }),
+            (Some(key), None) => Some(Chord { key, scan_code: None, ..chord }),
+            (None, None) => None,
+        };
+        return (chord, remains);
     }
     chord.key = key_from_user_settings(&key);
     (Some(chord), remains)

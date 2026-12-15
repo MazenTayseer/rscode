@@ -161,19 +161,6 @@ fn mac_en_us_alt_gr_maps_to_ctrl_alt() {
     assert_eq!(resolved_of(&mapper, &[chord]), resolved("⌃⌥Z", "Control+Option+Z", Some("Ctrl+Alt+Z"), "ctrl+alt+z", true, &[Some("ctrl+alt+[KeyZ]")]));
 }
 
-/// rscode#779: § on an ISO keyboard types no US key code, so its key down dispatches and records by scan code
-/// (abstractKeybindingService.ts `_doDispatch`), and the recorded keybinding dispatches the same.
-#[test]
-fn mac_en_us_ctrl_section_sign_dispatches_by_scan_code() {
-    let mapper = mapper("mac_en_us", false);
-    let pressed = mapper.resolve_keyboard_event(KeyEvent { code: "IntlBackslash", ctrl: true, shift: false, alt: false, meta: false }, None, false);
-    assert_eq!(mapper.key_code_of(&pressed), None);
-    assert_eq!(mapper.dispatch(&pressed).as_deref(), Some("ctrl+[IntlBackslash]"));
-    let recorded = mapper.user_settings_label(&[pressed]).unwrap();
-    assert_eq!(recorded, "ctrl+[IntlBackslash]");
-    assert_eq!(mapper.resolve_keybinding(&parse_keybinding(&recorded)), [vec![pressed]]);
-}
-
 /// 'keyboardMapper - LINUX en_us': Linux labels name the modifiers, join them with `+` and keep arrow names.
 #[test]
 fn linux_en_us_resolve() {
@@ -311,5 +298,34 @@ fn mac_pt_pt_plus_is_a_menu_only_accelerator() {
     for mask in 0..16u8 {
         let key_a = [ScanCodeChord { ctrl: mask & 1 != 0, shift: mask & 2 != 0, alt: mask & 4 != 0, meta: mask & 8 != 0, scan_code: scan_code("KeyA") }];
         assert_eq!(mapper.electron_accelerator(&key_a), mapper.electron_menu_accelerator(&key_a), "stable keys, mask {mask}");
+    }
+}
+
+/// rscode#779: a key the layout types that has no US key code (§ on every layout, ü ö ä on mac_de_ch, the punctuation
+/// of mac_zh_hant) dispatches by its scan code, alone and with Ctrl (abstractKeybindingService.ts `_doDispatch`), and
+/// the keybinding the recorders write for it dispatches the same.
+#[test]
+fn mac_keys_with_no_us_key_code_dispatch_and_record_by_scan_code() {
+    let mut keys = Vec::new();
+    for name in ["mac_en_us", "mac_de_ch", "mac_zh_hant", "mac_zh_hant2"] {
+        let mapper = mapper(name, false);
+        let layout = raw_mapping(name);
+        // `KeyEvent` takes a static name: walk the scan codes the layout lists.
+        for (code, _) in super::SCAN_CODE_INFO.iter().filter(|(code, _)| layout.get(*code).is_some()) {
+            for ctrl in [false, true] {
+                let pressed = mapper.resolve_keyboard_event(KeyEvent { code, ctrl, shift: false, alt: false, meta: false }, None, false);
+                if mapper.key_code_of(&pressed).is_some() {
+                    continue;
+                }
+                let dispatch = format!("{}[{code}]", if ctrl { "ctrl+" } else { "" });
+                assert_eq!(mapper.dispatch(&pressed).as_deref(), Some(dispatch.as_str()), "{name} {code} ctrl={ctrl} dispatches by scan code");
+                let recorded = mapper.user_settings_label(&[pressed]).unwrap();
+                assert_eq!(mapper.resolve_keybinding(&parse_keybinding(&recorded)), [vec![pressed]], "{name} {code} ctrl={ctrl}: {recorded} dispatches the same");
+                keys.push(format!("{name} {dispatch}"));
+            }
+        }
+    }
+    for key in ["mac_en_us ctrl+[IntlBackslash]", "mac_de_ch [BracketLeft]", "mac_de_ch ctrl+[Semicolon]", "mac_de_ch ctrl+[Quote]", "mac_zh_hant ctrl+[Comma]"] {
+        assert!(keys.iter().any(|checked| checked == key), "{key} is one of the keys checked");
     }
 }
