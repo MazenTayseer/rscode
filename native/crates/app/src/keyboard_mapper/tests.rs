@@ -161,6 +161,19 @@ fn mac_en_us_alt_gr_maps_to_ctrl_alt() {
     assert_eq!(resolved_of(&mapper, &[chord]), resolved("⌃⌥Z", "Control+Option+Z", Some("Ctrl+Alt+Z"), "ctrl+alt+z", true, &[Some("ctrl+alt+[KeyZ]")]));
 }
 
+/// rscode#779: § on an ISO keyboard types no US key code, so its key down dispatches and records by scan code
+/// (abstractKeybindingService.ts `_doDispatch`), and the recorded keybinding dispatches the same.
+#[test]
+fn mac_en_us_ctrl_section_sign_dispatches_by_scan_code() {
+    let mapper = mapper("mac_en_us", false);
+    let pressed = mapper.resolve_keyboard_event(KeyEvent { code: "IntlBackslash", ctrl: true, shift: false, alt: false, meta: false }, None, false);
+    assert_eq!(mapper.key_code_of(&pressed), None);
+    assert_eq!(mapper.dispatch(&pressed).as_deref(), Some("ctrl+[IntlBackslash]"));
+    let recorded = mapper.user_settings_label(&[pressed]).unwrap();
+    assert_eq!(recorded, "ctrl+[IntlBackslash]");
+    assert_eq!(mapper.resolve_keybinding(&parse_keybinding(&recorded)), [vec![pressed]]);
+}
+
 /// 'keyboardMapper - LINUX en_us': Linux labels name the modifiers, join them with `+` and keep arrow names.
 #[test]
 fn linux_en_us_resolve() {
