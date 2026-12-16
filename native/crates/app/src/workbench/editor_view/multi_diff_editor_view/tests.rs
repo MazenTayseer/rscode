@@ -553,6 +553,25 @@ fn the_content_menu_floats_over_the_diffs(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn a_pinch_over_a_multi_diff_file_zooms_the_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-pinch", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("editor.mouseWheelZoom", json!(true));
+        drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let modified = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].modified_editor.as_ref().unwrap().model_id);
+    let position = cx.debug_bounds(format!("text-area-{modified}").leak()).unwrap().center();
+    cx.simulate_event(gpui::PinchEvent { position, delta: 0.1, ..Default::default() });
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editor_zoom.level()) > 0.);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// diffEditorItemTemplate.ts: each file side is a code editor drawn where the list shows it. A press focuses that
 /// side; the modified side takes typing and undo and its diff follows, the original stays read-only, and find opens
 /// over the focused side.

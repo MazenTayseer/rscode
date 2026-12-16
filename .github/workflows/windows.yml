@@ -3,10 +3,16 @@ name: Windows
 # Builds the app on Windows x64 and arm64, runs the app and exthost tests there, the ones that need Windows included
 # (port/tools/windows-build only cross-compiles them), smoke-runs the build and its package, then packages the zip
 # (port/tools/package-windows) and the user setup (port/tools/windows/user-setup), installs the setup silently,
-# updates an installed lower release in place from a local feed and uploads both. Run by hand only; publishing a release stays a manual step (port/notes.md "Update feed").
+# updates an installed lower release in place from a local feed and uploads both. Release tags also run the signed build; publishing a release stays a manual step (port/notes.md "Update feed").
 on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+.[0-9]+-insider']
   workflow_dispatch:
     inputs:
+      release:
+        description: Sign release packages on main (version tags always sign)
+        type: boolean
+        default: false
       prerelease:
         description: An Insiders build (quality insider, version <VERSION>-insider)
         type: boolean
@@ -21,6 +27,7 @@ defaults:
 
 jobs:
   windows:
+    if: ${{ !inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag' }}
     strategy:
       fail-fast: false
       matrix:
@@ -66,7 +73,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun port/tools/package-windows
         env:
-          PRERELEASE: ${{ inputs.prerelease && '1' || '' }}
+          PRERELEASE: ${{ ((github.ref_type == 'tag' && endsWith(github.ref, '-insider')) || (github.ref_type != 'tag' && inputs.prerelease)) && '1' || '' }}
       - name: packaged smoke
         if: ${{ !cancelled() }}
         run: APP=native/target/RSCode-win32-${{ matrix.arch }}/rscode.exe port/tools/linux/smoke
@@ -144,11 +151,77 @@ jobs:
           $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
           if (-not $uninstall.WaitForExit(300000)) { throw 'the uninstall did not finish in 5 minutes' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: success() && (inputs.release || github.ref_type == 'tag')
+        with:
+          name: unsigned-win32-${{ matrix.arch }}
+          retention-days: 1
+          compression-level: 0
+          path: |
+            native/target/RSCode-*-win32-${{ matrix.arch }}.zip
+            upstream/build/win32/i18n/messages.en.isl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && !inputs.release && github.ref_type != 'tag' }}
         with:
           name: win32-${{ matrix.arch }}
           path: |
             native/target/RSCode-*-win32-${{ matrix.arch }}.zip
             native/target/RSCodeUserSetup-${{ matrix.arch }}-*.exe
             native/target/win32-${{ matrix.arch }}*.json
+          if-no-files-found: error
+
+  sign:
+    needs: windows
+    if: github.ref_type == 'tag' || (inputs.release && github.ref == 'refs/heads/main')
+    runs-on: windows-latest
+    environment: windows-signing
+    concurrency: windows-signing
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: unsigned-win32-*
+          path: inputs
+      - name: Prepare release packages and pinned signer
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/Le-Syl21/ssign/releases/download/v0.1.12/ssign-windows-x86_64.zip'
+          Invoke-WebRequest $url -OutFile signer.zip
+          if ((Get-FileHash signer.zip).Hash -ne '3f0b435fc705d3ab9009633abb7ea08f8975decafcf36d704c0f0a12efc461e7') { throw 'Unexpected ssign archive' }
+          Expand-Archive signer.zip signer
+          $inno = 'C:\Program Files (x86)\Inno Setup 6'
+          if (!(Test-Path "$inno\ISCC.exe")) { throw 'Inno Setup 6 missing' }
+          $inno >> $env:GITHUB_PATH
+          bun port/tools/windows/release.ts unpack
+      - name: Sign both application binaries
+        shell: pwsh
+        run: ./port/tools/windows/sign.ps1 app
+        env: &certum
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+      - name: Build archives and installers with signed binaries
+        run: bun port/tools/windows/release.ts package
+      - name: Sign both installers
+        shell: pwsh
+        run: ./port/tools/windows/sign.ps1 setup
+        env: *certum
+      - name: Generate feeds from signed packages
+        run: bun port/tools/windows/release.ts feeds
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win32-x64
+          path: release/x64/
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: win32-arm64
+          path: release/arm64/
+          compression-level: 0
           if-no-files-found: error

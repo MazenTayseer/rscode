@@ -1482,6 +1482,7 @@ impl Workbench {
             .when(!inactive, |area| area.track_focus(&self.editor_focus))
             .on_key_down(cx.listener(Self::editor_key_down))
             .on_key_up(cx.listener(Self::inspect_tokens_key_up))
+            .on_pinch(self.editor_pinch(model_id, cx))
             .when(!in_multi_diff, |area| {
                 area.on_scroll(cx.listener(move |workbench, event: &ScrollEvent, window, cx| match drawn {
                     Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_wheel(event, window, cx)),
@@ -1854,6 +1855,25 @@ impl Workbench {
         resized || moved || widened || minimap_changed || rewrapped
     }
 
+    /// mouseHandler.ts receives a pinch as Ctrl+wheel. Read the setting for the code editor under the gesture,
+    /// even when the keyboard focus is on another group or the other side of a diff.
+    pub(super) fn editor_pinch(&self, model_id: u32, cx: &Context<Self>) -> impl Fn(&gpui::PinchEvent, &mut Window, &mut gpui::App) + 'static {
+        let group = self.editors.id;
+        cx.listener(move |workbench, event: &gpui::PinchEvent, window, cx| {
+            if event.modifiers.shift || event.modifiers.alt || matches!(event.phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
+                return;
+            }
+            let editor = workbench.editors.group_active(group).map(|(editor, _)| editor).filter(|editor| editor.model_id == model_id)
+                .or_else(|| workbench.editors.editor_by_id(model_id));
+            if editor.is_some_and(|editor| workbench.editor_option(editor, &MOUSE_WHEEL_ZOOM)) {
+                cx.stop_propagation();
+                if workbench.editor_zoom.pinch(event.delta, window.scale_factor()) {
+                    cx.notify();
+                }
+            }
+        })
+    }
+
     /// The wheel scrolls the editor in `StandardWheelEvent` units: 40 browser pixels or one line per notch. With
     /// `editor.mouseWheelZoom`, Cmd or Ctrl without Shift and Alt zooms instead (mouseHandler.ts).
     pub(super) fn editor_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -2146,8 +2166,9 @@ impl Workbench {
             pixel_ratio: window.scale_factor(),
         };
         let cursor_look = if focused { self.focused_cursor_look(editor, layout, window, cx) } else { None };
-        if !range.is_empty() {
-            editor.document().tokens.tokenize_viewport(&editor.document().lines, editor.segment(range.start).line, editor.segment(range.end - 1).line);
+        let visible_model_lines = (!range.is_empty()).then(|| (editor.model_line(range.start), editor.model_line(range.end - 1)));
+        if let Some((start, end)) = visible_model_lines {
+            editor.document().tokens.tokenize_viewport(&editor.document().lines, start, end);
         }
         let scroll_left = editor.scroll.left;
         let selections = &editor.selections;
@@ -2238,7 +2259,11 @@ impl Workbench {
                 fold_starts.insert(range.start - 1, decoration == FoldDecoration::Collapsed);
             }
         }
-        let decorations = if range.is_empty() { Vec::new() } else { Self::decorations_on(editor, editor.segment(range.start).line..=editor.segment(range.end - 1).line) };
+        let decorations = visible_model_lines.map_or_else(Vec::new, |(start, end)| Self::decorations_on(editor, start..=end));
+        // wordHighlighter.ts stops on blur: a notebook cell or playground snippet without the focus has none.
+        let word_highlights: Vec<_> = visible_model_lines.filter(|_| !stacked || focused).map_or_else(Vec::new, |(start, end)| {
+            editor.highlights.iter().filter(|(line, _)| (start..=end).contains(line)).collect()
+        });
         let drawn = range
             .map(|view_line| {
                 let segment = editor.segment(view_line);
@@ -2401,8 +2426,7 @@ impl Workbench {
                     }
                     content = content.child(highlight);
                 }
-                // wordHighlighter.ts stops on blur: a notebook cell or playground snippet without the focus has none.
-                for (_, columns) in editor.highlights.iter().filter(|(line, _)| *line == index && (!stacked || focused)) {
+                for (_, columns) in word_highlights.iter().copied().filter(|(line, _)| *line == index) {
                     let (start, end) = layout.range(columns.start, columns.end);
                     let (start, end) = (start * char_width, end * char_width);
                     let mut highlight = div().absolute().top_0().h_full().left(px(start)).w(px(end - start));
@@ -3992,6 +4016,40 @@ mod tests {
         let settings = Arc::new(Mutex::new(settings));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
         (dir, workbench, cx)
+    }
+
+    /// mouseHandler.ts: a trackpad pinch supplies Ctrl itself, but still honors mouseWheelZoom, Shift and Alt.
+    #[gpui::test]
+    fn pinch_zooms_editor_text_only_with_mouse_wheel_zoom(cx: &mut TestAppContext) {
+        let (dir, workbench, cx) = workbench_in("pinch", "{}", cx);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "pinch here").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+        cx.run_until_parked();
+        let id = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let position = cx.debug_bounds(format!("text-area-{id}").leak()).unwrap().center();
+        let pinch = gpui::PinchEvent { position, delta: 0.1, ..Default::default() };
+        let level = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editor_zoom.level());
+        cx.simulate_event(pinch.clone());
+        assert_eq!(level(cx), 0.);
+        workbench.update(cx, |workbench, cx| {
+            workbench.update_setting("editor.mouseWheelZoom", json!(true));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_event(pinch.clone());
+        let zoomed = level(cx);
+        assert!(zoomed > 0., "spreading two fingers zooms in without a modifier");
+        cx.simulate_event(gpui::PinchEvent { modifiers: gpui::Modifiers { shift: true, ..Default::default() }, ..pinch.clone() });
+        cx.simulate_event(gpui::PinchEvent { modifiers: gpui::Modifiers { alt: true, ..Default::default() }, ..pinch.clone() });
+        cx.simulate_event(gpui::PinchEvent { phase: gpui::TouchPhase::Ended, ..pinch.clone() });
+        cx.simulate_event(gpui::PinchEvent { phase: gpui::TouchPhase::Cancelled, ..pinch.clone() });
+        assert_eq!(level(cx), zoomed);
+        cx.simulate_event(gpui::PinchEvent { delta: -0.1, ..pinch });
+        assert!(level(cx) < zoomed);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// #482: a row carries the model line of the frame it was drawn in, so once an edit leaves the model with fewer

@@ -107,8 +107,8 @@ fn pump_interval(doorbell: bool, interval: Duration) -> Duration {
 /// GLib's own fds and timeouts wake it on time.
 const IDLE_PUMP_INTERVAL: Duration = Duration::from_millis(50);
 
-/// GLib's poll fds and timeout for the pump's next wait, from the default context's prepare and query
-/// (`g_main_context_iterate` waits on the same); `ready` when a source is ready already.
+/// GLib's poll fds and timeout for the pump's next wait, from the default context's prepare, query and check
+/// (`g_main_context_iterate` runs the same around its poll); `ready` when a source is ready already.
 struct GlibPoll {
     fds: Vec<libc::pollfd>,
     timeout: Option<Duration>,
@@ -134,6 +134,11 @@ fn glib_poll(context: &glib::MainContext) -> Option<GlibPoll> {
         }
         fds.resize(count, glib::ffi::GPollFD { fd: 0, events: 0, revents: 0 });
     }
+    // Every prepare needs its check: GDK's Wayland source announces a read of the display in prepare
+    // (`wl_display_prepare_read`) and withdraws it in check. Left announced, the next roundtrip on this thread (EGL's, as
+    // the first webview probes for GL) waits for that read forever. No fd has `revents` yet, so check reads nothing.
+    // SAFETY: as above; `fds` holds the `fds.len()` entries GLib just wrote.
+    let ready = unsafe { glib::ffi::g_main_context_check(raw, priority, fds.as_mut_ptr(), fds.len() as i32) } != glib::ffi::GFALSE || ready;
     // GLib's G_IO_* condition bits are poll(2)'s on Linux.
     let fds = fds.iter().map(|fd| libc::pollfd { fd: fd.fd, events: fd.events as libc::c_short, revents: 0 }).collect();
     Some(GlibPoll { fds, timeout: u64::try_from(timeout).ok().map(Duration::from_millis), ready })
@@ -252,6 +257,9 @@ fn newest(armed: &std::sync::mpsc::Receiver<Vec<libc::pollfd>>, mut first: Optio
 
 #[cfg(test)]
 mod tests {
+    use gtk::glib;
+    use gtk::glib::translate::ToGlibPtr;
+
     use super::{Doorbell, IDLE_PUMP_INTERVAL};
 
     /// A pipe whose read end the doorbell polls, and its write end.
@@ -292,6 +300,49 @@ mod tests {
         let interval = std::time::Duration::from_millis(8);
         assert_eq!(super::pump_interval(true, interval), IDLE_PUMP_INTERVAL);
         assert_eq!(super::pump_interval(false, interval), interval);
+    }
+
+    /// A GLib source that counts its prepares not yet followed by a check, as GDK's Wayland source holds its announced
+    /// read of the display between the two.
+    #[repr(C)]
+    struct Announcing {
+        source: glib::ffi::GSource,
+        announced: i32,
+        prepared: i32,
+    }
+
+    unsafe extern "C" fn announce(source: *mut glib::ffi::GSource, timeout: *mut i32) -> glib::ffi::gboolean {
+        // SAFETY: GLib passes the `Announcing` made below and a live out-parameter.
+        unsafe {
+            *timeout = -1;
+            (*source.cast::<Announcing>()).announced += 1;
+            (*source.cast::<Announcing>()).prepared += 1;
+        }
+        glib::ffi::GFALSE
+    }
+
+    unsafe extern "C" fn withdraw(source: *mut glib::ffi::GSource) -> glib::ffi::gboolean {
+        // SAFETY: as in `announce`.
+        unsafe { (*source.cast::<Announcing>()).announced -= 1 };
+        glib::ffi::GFALSE
+    }
+
+    #[test]
+    fn reading_glibs_poll_leaves_no_source_prepared_without_its_check() {
+        let context = glib::MainContext::new();
+        let mut functions = glib::ffi::GSourceFuncs { prepare: Some(announce), check: Some(withdraw), dispatch: None, finalize: None, closure_callback: None, closure_marshal: None };
+        // SAFETY: `functions` outlives the source, destroyed below; GLib allocates and zeroes the size asked for, whose
+        // first field is the GSource, and this thread alone uses the context.
+        unsafe {
+            let source = glib::ffi::g_source_new(&mut functions, size_of::<Announcing>() as u32);
+            glib::ffi::g_source_attach(source, context.to_glib_none().0);
+            let poll = super::glib_poll(&context).unwrap();
+            let Announcing { announced, prepared, .. } = std::ptr::read(source.cast::<Announcing>());
+            glib::ffi::g_source_destroy(source);
+            glib::ffi::g_source_unref(source);
+            assert!(!poll.ready);
+            assert_eq!((prepared, announced), (1, 0));
+        }
     }
 
     #[test]

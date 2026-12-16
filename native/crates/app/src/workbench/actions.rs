@@ -1,7 +1,7 @@
 //! Workbench actions in the command registry under their upstream ids: close, save and revert of the
 //! editor group (editorActions.ts, fileActions.ts, fileCommands.ts).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use futures::channel::oneshot;
 use gpui::{Context, Window};
@@ -360,8 +360,14 @@ impl Workbench {
 
     /// `close_editors`, answering whether every editor at `indices` closed (a Cancel keeps them).
     fn close_and_report(&mut self, indices: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let models: Vec<u32> = indices.iter().map(|index| self.editors.editors[*index].model_id).collect();
-        let all_closed = move |workbench: &Workbench| !workbench.editors.editors.iter().any(|editor| models.contains(&editor.model_id));
+        let group = self.editors.id;
+        let models: Vec<u32> = indices.iter().filter_map(|&index| self.editors.editors.get(index).map(|editor| editor.model_id)).collect();
+        let all_closed = move |workbench: &Workbench| {
+            if group != workbench.editors.id && workbench.editors.group(group).is_none() {
+                return true;
+            }
+            !workbench.editors.group_tabs(group).0.iter().any(|editor| models.contains(&editor.model_id))
+        };
         match self.close_editors(indices, window, cx) {
             Outcome::Ready(_) => Outcome::Ready(Ok(Value::Bool(all_closed(self)))),
             Outcome::Pending(closing) => {
@@ -379,28 +385,50 @@ impl Workbench {
 
     /// `AbstractCloseAllAction.run` and `handleDirtyClosing`: dirty editors among `indices` ask to save first,
     /// except one still open in another group (`isOpenedInOtherGroup`); Cancel keeps every editor open.
-    pub(super) fn close_editors(&mut self, indices: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn close_editors(&mut self, mut indices: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        retain_close_targets(&mut indices, self.editors.editors.len());
+        if indices.is_empty() {
+            return Outcome::done();
+        }
         let dirty: Vec<usize> = indices.iter().copied().filter(|index| self.tab_is_dirty(*index) && !self.tab_is_opened_in_other_group(*index)).collect();
         // showSaveConfirm answers Don't Save without a dialog while extension tests run.
         if dirty.is_empty() || self.skip_dialogs {
+            indices.sort_unstable();
             self.discard_and_close(&dirty, &indices, cx);
             return Outcome::done();
         }
         let names: Vec<String> = dirty.iter().map(|index| self.editor_name(&self.editors.editors[*index])).collect();
+        // editorGroupView.ts keeps the inputs across handleCloseConfirmation. A tab's
+        // position can belong to another editor by the time the answer arrives.
+        let group = self.editors.id;
+        let models = |tabs: &[usize]| tabs.iter().map(|&i| self.editors.editors[i].model_id).collect::<Vec<_>>();
+        let (targets, prompted) = (models(&indices), models(&dirty));
         let answer = self.show_save_confirm(&names, window, cx);
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
-            let answer = answer.await;
-            let _ = workbench.update(cx, |workbench, cx| match answer {
-                Ok(ConfirmResult::Save) => {
-                    for index in &dirty {
-                        drop(workbench.save_editor(*index, cx));
+            if let Ok(answer @ (ConfirmResult::Save | ConfirmResult::DontSave)) = answer.await {
+                let _ = workbench.update(cx, |workbench, cx| {
+                    if workbench.editors.id != group {
+                        return;
                     }
-                    workbench.discard_and_close(&[], &indices, cx);
-                }
-                Ok(ConfirmResult::DontSave) => workbench.discard_and_close(&dirty, &indices, cx),
-                _ => {}
-            });
+                    let positions: HashMap<_, _> = workbench.editors.editors.iter().enumerate().map(|(i, editor)| (editor.model_id, i)).collect();
+                    let resolve = |ids: &[u32]| ids.iter().filter_map(|id| positions.get(id).copied()).collect::<Vec<_>>();
+                    let mut indices = resolve(&targets);
+                    if indices.is_empty() {
+                        return;
+                    }
+                    indices.sort_unstable();
+                    let dirty = resolve(&prompted);
+                    if answer == ConfirmResult::Save {
+                        for index in dirty {
+                            drop(workbench.save_editor(index, cx));
+                        }
+                        workbench.discard_and_close(&[], &indices, cx);
+                    } else {
+                        workbench.discard_and_close(&dirty, &indices, cx);
+                    }
+                });
+            }
             let _ = sender.send(Ok(Value::Null));
         })
         .detach();
@@ -443,14 +471,12 @@ impl Workbench {
         }
     }
 
-    /// Reverts `dirty` (ConfirmResult.DONT_SAVE), then closes the editors at `indices`.
+    /// Reverts `dirty` (ConfirmResult.DONT_SAVE), then closes the sorted `indices` from last to first.
     fn discard_and_close(&mut self, dirty: &[usize], indices: &[usize], cx: &mut Context<Self>) {
         for index in dirty {
             self.revert_editor(*index, cx);
         }
-        let mut indices = indices.to_vec();
-        indices.sort_unstable();
-        for index in indices.into_iter().rev() {
+        for &index in indices.iter().rev() {
             self.editors.close(index);
         }
         self.editors_changed(cx);
@@ -486,6 +512,18 @@ impl Workbench {
                 false
             }
         }
+    }
+}
+
+/// editorGroupView.ts `closeEditors` and editorGroupModel.ts `doCloseEditor`: ignore tabs
+/// already gone and preserve the caller's order for the save prompt.
+fn retain_close_targets(indices: &mut Vec<usize>, count: usize) {
+    indices.retain(|&index| index < count);
+    if indices.is_sorted() {
+        indices.dedup();
+    } else {
+        let mut seen = HashSet::new();
+        indices.retain(|&index| seen.insert(index));
     }
 }
 
@@ -544,7 +582,14 @@ pub(super) fn file_names_message(names: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::save_confirm_text;
+    use super::{retain_close_targets, save_confirm_text};
+
+    #[test]
+    fn close_targets_keep_the_requested_save_order() {
+        let mut indices = vec![2, 0, 3, 2, 1];
+        retain_close_targets(&mut indices, 3);
+        assert_eq!(indices, [2, 0, 1]);
+    }
 
     #[test]
     fn save_confirm_names_one_file_or_lists_up_to_ten() {

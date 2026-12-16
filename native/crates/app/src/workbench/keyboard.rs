@@ -299,7 +299,8 @@ impl Workbench {
             self.cancel_keybinding_repeat();
             return;
         }
-        if chord.is_modifier_key() {
+        // `_doDispatch`: a key with no US key code (Ctrl+§ on an ISO Mac) still dispatches by its scan code.
+        if chord.is_modifier_key() && chord.dispatch().is_none() {
             if !is_modifier_name(keystroke) {
                 self.cancel_keybinding_repeat();
             }

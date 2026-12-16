@@ -158,27 +158,27 @@ pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) 
                 continue;
             }
             if key == "remote" && !proposed("contribViewsRemote") {
-                report(Severity::Warning, format!("View container '{key}' requires 'enabledApiProposals: [\"contribViewsRemote\"]' to be added to 'Remote'."));
+                report(Severity::Warning, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#ViewContainerRequiresProposedAPI", "View container '{0}' requires 'enabledApiProposals: [\"contribViewsRemote\"]' to be added to 'Remote'.", &[key]));
                 continue;
             }
             if key == "agentSessions" && !proposed("chatSessionsProvider") {
-                report(Severity::Warning, format!("View container '{key}' requires 'enabledApiProposals: [\"chatSessionsProvider\"]'."));
+                report(Severity::Warning, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#RequiresChatSessionsProposedAPI", "View container '{0}' requires 'enabledApiProposals: [\"chatSessionsProvider\"]'.", &[key]));
                 continue;
             }
             let container = if known_containers.contains(key) {
                 key.clone()
             } else {
-                report(Severity::Warning, format!("View container '{key}' does not exist and all views registered to it will be added to 'Explorer'."));
+                report(Severity::Warning, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#ViewContainerDoesnotExist", "View container '{0}' does not exist and all views registered to it will be added to 'Explorer'.", &[key]));
                 "explorer".to_owned()
             };
             for view in container_views.as_array().expect("validated") {
                 let id = view["id"].as_str().expect("validated");
                 if ids.contains(id) {
-                    report(Severity::Error, format!("Cannot register multiple views with same id `{id}`"));
+                    report(Severity::Error, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#duplicateView1", "Cannot register multiple views with same id `{0}`", &[id]));
                     continue;
                 }
                 if built_in_views.iter().any(|built_in| built_in == id) {
-                    report(Severity::Error, format!("A view with id `{id}` is already registered."));
+                    report(Severity::Error, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#duplicateView2", "A view with id `{0}` is already registered.", &[id]));
                     continue;
                 }
                 // `getViewType`: a falsy type is a tree.
@@ -188,7 +188,7 @@ pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) 
                     Value::String(kind) if kind == "webview" => true,
                     Value::Number(number) if number.as_f64() == Some(0.) => false,
                     kind => {
-                        report(Severity::Error, format!("Unknown view type `{}`.", kind.as_str().map_or_else(|| kind.to_string(), String::from)));
+                        report(Severity::Error, crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#unknownViewType", "Unknown view type `{0}`.", &[&kind.as_str().map_or_else(|| kind.to_string(), String::from)]));
                         continue;
                     }
                 };
@@ -203,7 +203,7 @@ pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) 
 
 /// viewsExtensionPoint.ts `isValidViewDescriptors`.
 fn validate_view_descriptors(views: &Value) -> Result<(), String> {
-    let Some(views) = views.as_array() else { return Err("views must be an array".into()) };
+    let Some(views) = views.as_array() else { return Err(crate::nls::localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#requirearray"), "views must be an array").into_owned()) };
     // `descriptor.x && typeof descriptor.x !== 'string'`: a JS-truthy value that is not a string.
     let truthy_non_string = |value: &Value| match value {
         Value::Null | Value::Bool(false) | Value::String(_) => false,
@@ -213,18 +213,18 @@ fn validate_view_descriptors(views: &Value) -> Result<(), String> {
     for view in views {
         for property in ["id", "name"] {
             if !view[property].is_string() {
-                return Err(format!("property `{property}` is mandatory and must be of type `string`"));
+                return Err(crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#requirestring", "property `{0}` is mandatory and must be of type `string`", &[property]));
             }
         }
         for property in ["when", "icon", "contextualTitle"] {
             if truthy_non_string(&view[property]) {
-                return Err(format!("property `{property}` can be omitted or must be of type `string`"));
+                return Err(crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#optstring", "property `{0}` can be omitted or must be of type `string`", &[property]));
             }
         }
         let visibility = &view["visibility"];
         let falsy = matches!(visibility, Value::Null | Value::Bool(false)) || visibility == "" || visibility.as_f64() == Some(0.);
         if !falsy && !["visible", "hidden", "collapsed"].iter().any(|value| visibility == value) {
-            return Err("property `visibility` can be omitted or must be one of visible, hidden, collapsed".into());
+            return Err(crate::nls::localize_args("vs/workbench/api/browser/viewsExtensionPoint#optenum", "property `{0}` can be omitted or must be one of {1}", &["visibility", "visible, hidden, collapsed"]));
         }
     }
     Ok(())
@@ -596,8 +596,6 @@ impl Workbench {
         let collapse_all = tree.show_collapse_all.then(|| self.action_bar_item(id, "collapse-all", self.search_action("collapse-all", static_id(&format!("workbench.actions.treeView.{id}.collapseAll")), true, cx), cx));
         // paneCompositePart.css: 4px after each title action.
         let actions = div().flex().gap(px(4.)).child(self.inline_actions(MenuId::ViewTitle, Some(id), &context, Vec::new(), foreground, cx).gap(px(4.))).children(collapse_all).into_any_element();
-        // treeView.ts `updateMessage`: `noDataProviderMessage` until the extension registers a provider.
-        let no_provider = (!tree.has_provider).then(|| json!("There is no data provider registered that can provide view data."));
         let set_message = tree.message.as_ref().filter(|message| *message != "");
         // treeView.ts `TreeViewPane.shouldShowWelcome`: no provider or an empty tree, and no message set; viewPane.ts
         // `ViewWelcomeController.render` keeps the tree when no content's `when` holds.
@@ -607,6 +605,8 @@ impl Workbench {
             let body = self.scrollable(id, None, body, cx).size_full().into_any_element();
             return super::view_panes::ViewPane { id, title, description: tree.description.clone(), actions: Some(actions), draws_more: false, show_actions: focus.is_focused(window), body };
         }
+        // treeView.ts `updateMessage`: `noDataProviderMessage` until the extension registers a provider.
+        let no_provider = (set_message.is_none() && !tree.has_provider).then(|| Value::String(crate::nls::localize_key(Some("vs/workbench/browser/parts/views/treeView#no-dataprovider"), "There is no data provider registered that can provide view data.").into_owned()));
         let message = set_message.or(no_provider.as_ref()).map(|message| self.tree_view_message(id, message, &context, cx));
         let focused = focus.is_focused(window);
         let controller = tree.drag_and_drop.clone();

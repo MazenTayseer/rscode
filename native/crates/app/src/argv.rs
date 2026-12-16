@@ -69,6 +69,7 @@ pub const NATIVE_CLI_COMMANDS: [&str; 3] = ["tunnel", "serve-web", "agent"];
 const HELP_CATEGORIES: [(char, &str); 4] = [('o', "Options"), ('e', "Extensions Management"), ('t', "Troubleshooting"), ('m', "Model Context Protocol")];
 
 const CLI_DATA_DIR: &str = "Directory where CLI metadata should be stored.";
+const USER_DATA_DIR: Opt = string("user-data-dir").cat('o').args(&["dir"]).desc("Specifies the directory that user data is kept in. Can be used to open multiple distinct instances of Code.");
 const PROFILE: &str = "Opens the provided folder or workspace with the given profile and associates the profile with the workspace. If the profile does not exist, a new empty one is created.";
 
 pub const CHAT_OPTIONS: &[Opt] = &[
@@ -110,7 +111,7 @@ pub const OPTIONS: &[Opt] = &[
     boolean("wait").cat('o').alias("w").desc("Wait for the files to be closed before returning."),
     string("waitMarkerFilePath"),
     string("locale").cat('o').args(&["locale"]).desc("The locale to use (e.g. en-US or zh-TW)."),
-    string("user-data-dir").cat('o').args(&["dir"]).desc("Specifies the directory that user data is kept in. Can be used to open multiple distinct instances of Code."),
+    USER_DATA_DIR,
     string("profile").cat('o').args(&["profileName"]).desc(PROFILE),
     boolean("help").cat('o').alias("h").desc("Print usage."),
     string("extensions-dir").deprecates(&["extensionHomePath"]).cat('e').args(&["dir"]).desc("Set the root path for extensions."),
@@ -295,6 +296,38 @@ impl ParsedArgs {
     }
 }
 
+/// argvHelper.ts `unknownOption`. In the cli process these stay English, as upstream's cli bootstraps its NLS as
+/// `en`; the app resolves its display language before parsing (main.rs).
+fn unknown_option_warning(id: &str) -> String {
+    crate::nls::localize_args("vs/platform/environment/node/argvHelper#unknownOption", "Warning: '{0}' is not in the list of known options, but still passed to Electron/Chromium.", &[id])
+}
+
+/// argvHelper.ts `unknownSubCommandOption`.
+fn unknown_subcommand_option_warning(id: &str, command: &str) -> String {
+    crate::nls::localize_args("vs/platform/environment/node/argvHelper#unknownSubCommandOption", "Warning: '{0}' is not in the list of known options for subcommand '{1}'", &[id, command])
+}
+
+/// argvHelper.ts `gotoValidation`.
+fn goto_validation_error() -> String {
+    crate::nls::localize_key(Some("vs/platform/environment/node/argvHelper#gotoValidation"), "Arguments in `--goto` mode should be in the format of `FILE(:LINE(:CHARACTER))`.").into_owned()
+}
+
+/// argvHelper.ts `emptyValue`.
+fn empty_value_warning(id: &str) -> String {
+    crate::nls::localize_args("vs/platform/environment/node/argvHelper#emptyValue", "Option '{0}' requires a non empty value. Ignoring the option.", &[id])
+}
+
+/// argvHelper.ts `multipleValues`.
+fn multiple_values_warning(id: &str, last: &str) -> String {
+    crate::nls::localize_args("vs/platform/environment/node/argvHelper#multipleValues", "Option '{0}' is defined more than once. Using value '{1}'.", &[id, last])
+}
+
+/// argvHelper.ts `deprecatedArgument` with argv.ts `deprecated.useInstead`.
+fn deprecated_option_warning(deprecated: &str, option_id: &str) -> String {
+    let instead = crate::nls::localize_args("vs/platform/environment/node/argv#deprecated.useInstead", "Use {0} instead.", &[option_id]);
+    crate::nls::localize_args("vs/platform/environment/node/argvHelper#deprecatedArgument", "Option '{0}' is deprecated: {1}", &[deprecated, &instead])
+}
+
 /// `ErrorReporter` as argvHelper.ts words it, collected for the caller to print with `console.warn`.
 struct Reporter {
     warnings: Vec<String>,
@@ -305,13 +338,22 @@ struct Reporter {
 impl Reporter {
     fn unknown_option(&mut self, id: &str) {
         match &self.command {
-            None => self.warnings.push(format!("Warning: '{id}' is not in the list of known options, but still passed to Electron/Chromium.")),
+            None => self.warnings.push(unknown_option_warning(id)),
             Some(command) if !NATIVE_CLI_COMMANDS.contains(&command.as_str()) => {
-                self.warnings.push(format!("Warning: '{id}' is not in the list of known options for subcommand '{command}'"))
+                self.warnings.push(unknown_subcommand_option_warning(id, command))
             }
             Some(_) => {}
         }
     }
+}
+
+/// `userDataPath.ts` reads the same parsed flag as the CLI, before startup creates a directory.
+pub(crate) fn user_data_dir(args: &[String]) -> Option<String> {
+    if !args.iter().any(|arg| arg == "--user-data-dir" || arg.starts_with("--user-data-dir=")) {
+        return None;
+    }
+    let mut reporter = Reporter { warnings: Vec::new(), command: None };
+    parse_options(args, &[&USER_DATA_DIR], &mut reporter).string(USER_DATA_DIR.id).filter(|path| !path.is_empty()).map(str::to_owned)
 }
 
 /// argvHelper.ts `parseAndValidate`: the parsed arguments and the warnings to print, or the `--goto` validation error.
@@ -319,7 +361,7 @@ pub fn parse_and_validate(args: &[String]) -> Result<(ParsedArgs, Vec<String>), 
     let mut reporter = Reporter { warnings: Vec::new(), command: None };
     let parsed = parse_args(args, &OPTIONS.iter().collect::<Vec<_>>(), &mut reporter);
     if parsed.flag("goto") && !parsed.positional.iter().all(|arg| is_goto_argument(arg)) {
-        return Err("Arguments in `--goto` mode should be in the format of `FILE(:LINE(:CHARACTER))`.".into());
+        return Err(goto_validation_error());
     }
     Ok((parsed, reporter.warnings))
 }
@@ -414,7 +456,7 @@ fn parse_options(args: &[String], options: &[&Opt], reporter: &mut Reporter) -> 
                 && !value.as_ref().is_some_and(Raw::truthy)
                 && old.truthy()
             {
-                reporter.warnings.push(format!("Option '{deprecated}' is deprecated: Use {} instead.", option.id));
+                reporter.warnings.push(deprecated_option_warning(deprecated, option.id));
                 value = Some(old);
             }
         }
@@ -425,7 +467,7 @@ fn parse_options(args: &[String], options: &[&Opt], reporter: &mut Reporter) -> 
                 match option.allow_empty_value || list.iter().all(|item| !item.is_empty()) {
                     true => Some(Value::List(list)),
                     false => {
-                        reporter.warnings.push(format!("Option '{}' requires a non empty value. Ignoring the option.", option.id));
+                        reporter.warnings.push(empty_value_warning(option.id));
                         let sanitized: Vec<String> = list.into_iter().filter(|item| !item.is_empty()).collect();
                         (!sanitized.is_empty()).then_some(Value::List(sanitized))
                     }
@@ -434,11 +476,11 @@ fn parse_options(args: &[String], options: &[&Opt], reporter: &mut Reporter) -> 
             Kind::String => match value {
                 Raw::List(items) => {
                     let last = items.last().map(Raw::to_text).unwrap_or_default();
-                    reporter.warnings.push(format!("Option '{}' is defined more than once. Using value '{last}'.", option.id));
+                    reporter.warnings.push(multiple_values_warning(option.id, &last));
                     Some(Value::Str(last))
                 }
                 value if !value.truthy() && !option.allow_empty_value => {
-                    reporter.warnings.push(format!("Option '{}' requires a non empty value. Ignoring the option.", option.id));
+                    reporter.warnings.push(empty_value_warning(option.id));
                     None
                 }
                 value => Some(value.into_value()),

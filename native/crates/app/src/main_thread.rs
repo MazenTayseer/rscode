@@ -49,6 +49,11 @@ impl MainThread for WorkbenchMainThread {
                 _ => Value::Null,
             })
             .collect();
+        // The arms below index args[0]/args[1]; a short call from an extension reaches upstream as undefined, not a
+        // crash, so pad to that arity and read a missing argument as null (#816).
+        if args.len() < 2 {
+            args.resize(2, Value::Null);
+        }
         match (proxy, method) {
             ("MainThreadDocumentContentProviders", "$registerTextContentProvider") => {
                 self.content_providers.register(args[0].clone(), args[1].as_str().unwrap_or_default().to_string());

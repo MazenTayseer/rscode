@@ -1337,6 +1337,17 @@
 			"openWorkspace": "&&Åpne",
 			"openWorkspaceTitle": "Åpne arbeidsområde fra fil"
 		},
+		"vs/platform/environment/node/argv": {
+			"deprecated.useInstead": "Bruk {0} i stedet."
+		},
+		"vs/platform/environment/node/argvHelper": {
+			"deprecatedArgument": "Alternativet '{0}' er utdatert: {1}",
+			"emptyValue": "Alternativet '{0}' krever en verdi som ikke er tom. Alternativet ignoreres.",
+			"gotoValidation": "Argumenter i `--goto`-modus skal være på formatet `FILE(:LINE(:CHARACTER))`.",
+			"multipleValues": "Alternativet '{0}' er definert mer enn én gang. Bruker verdien '{1}'.",
+			"unknownOption": "Advarsel: '{0}' er ikke i listen over kjente alternativer, men ble likevel sendt til Electron/Chromium.",
+			"unknownSubCommandOption": "Advarsel: '{0}' er ikke i listen over kjente alternativer for underkommandoen '{1}'"
+		},
 		"vs/platform/extensionManagement/common/abstractExtensionManagementService": {
 			"incompatible platform": "Utvidelsen «{0}» er ikke tilgjengelig i {1} for plattformen {2}.",
 			"notFoundCompatibleDependency": "Kan ikke installere utvidelsen «{0}» fordi den ikke er kompatibel med gjeldende versjon av {1} (versjon {2}).",
@@ -1655,6 +1666,9 @@
 			"openerFailedMessage": "Kunne ikke åpne URI-en med «{0}»: {1}",
 			"openerFailedUseDefault": "Åpne med standardprogrammet"
 		},
+		"vs/workbench/api/browser/mainThreadWebviewPanels": {
+			"webviewPanel.extensionUnavailable": "Denne visningen kan ikke gjenopprettes fordi utvidelsen som opprettet den ('{0}') ikke er installert eller aktivert."
+		},
 		"vs/workbench/api/browser/mainThreadWebviews": {
 			"errorMessage": "Det oppstod en feil under innlasting av visningen: {0}"
 		},
@@ -1672,7 +1686,17 @@
 			"view id": "ID",
 			"view name title": "Navn",
 			"views": "Visninger",
-			"viewsContainers": "Visningsbeholdere"
+			"viewsContainers": "Visningsbeholdere",
+			"ViewContainerDoesnotExist": "Visningsbeholderen '{0}' finnes ikke, og alle visninger som er registrert i den, legges til i 'Explorer'.",
+			"ViewContainerRequiresProposedAPI": "Visningsbeholderen '{0}' krever at 'enabledApiProposals: [\"contribViewsRemote\"]' legges til i 'Remote'.",
+			"RequiresChatSessionsProposedAPI": "Visningsbeholderen '{0}' krever 'enabledApiProposals: [\"chatSessionsProvider\"]'.",
+			"duplicateView1": "Kan ikke registrere flere visninger med samme id `{0}`",
+			"duplicateView2": "En visning med id `{0}` er allerede registrert.",
+			"optenum": "egenskapen `{0}` kan utelates eller må være en av {1}",
+			"optstring": "egenskapen `{0}` kan utelates eller må være av typen `string`",
+			"requirearray": "visninger må være en array",
+			"requirestring": "egenskapen `{0}` er obligatorisk og må være av typen `string`",
+			"unknownViewType": "Ukjent visningstype `{0}`."
 		},
 		"vs/workbench/api/common/configurationExtensionPoint": {
 			"default": "Standard",
@@ -2567,6 +2591,9 @@
 		"vs/workbench/browser/parts/titlebar/windowTitle": {
 			"commandCenterLabel.search": "Søk",
 			"devExtensionWindowTitlePrefix": "[Vert for utvidelsesutvikling]"
+		},
+		"vs/workbench/browser/parts/views/treeView": {
+			"no-dataprovider": "Ingen dataleverandør er registrert som kan levere visningsdata."
 		},
 		"vs/workbench/browser/window": {
 			"closeWindowButtonLabel": "&&Lukk vinduet",
@@ -5719,6 +5746,8 @@
 			"unknown configuration setting": "Ukjent konfigurasjonsinnstilling",
 			"unsupportLanguageOverrideSetting": "Denne innstillingen kan ikke brukes fordi den ikke er registrert for språkspesifikk overstyring.",
 			"unsupportedApplicationSetting": "Denne innstillingen gjelder hele programmet og kan bare angis i innstillingsfilen til standardprofilen.",
+			"unsupportedLayoutLanguageOverrideSetting": "Denne innstillingen kan ikke brukes fordi et oppsett ikke kan definere språkspesifikke verdier.",
+			"unsupportedLayoutSetting": "Denne innstillingen kan ikke brukes fordi et oppsett ikke kan definere den.",
 			"unsupportedMachineSetting": "Denne innstillingen kan bare brukes i brukerinnstillingene i et lokalt vindu eller i de eksterne innstillingene i et eksternt vindu.",
 			"unsupportedPolicySetting": "Denne innstillingen kan ikke brukes fordi den er angitt i systempolicyen.",
 			"unsupportedWindowSetting": "Denne innstillingen kan ikke brukes i dette arbeidsområdet. Den tas i bruk når du åpner den aktuelle arbeidsområdemappen direkte.",
@@ -8069,6 +8098,15 @@
 		},
 		"vs/workbench/services/configuration/browser/configurationService": {
 			"setting description": "Angi innstillinger som skal gjelde for alle profiler."
+		},
+		"vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService": {
+			"commandVariable.noStringType": "Kan ikke erstatte kommandovariabelen '{0}' fordi kommandoen ikke returnerte et resultat av typen string.",
+			"inputVariable.command.noStringType": "Kan ikke erstatte inndatavariabelen '{0}' fordi kommandoen '{1}' ikke returnerte et resultat av typen string.",
+			"inputVariable.defaultInputValue": "(Standard)",
+			"inputVariable.missingAttribute": "Inndatavariabelen '{0}' er av typen '{1}' og må inneholde '{2}'.",
+			"inputVariable.noInputSection": "Variabelen '{0}' må defineres i en '{1}'-seksjon av debug- eller oppgavekonfigurasjonen.",
+			"inputVariable.undefinedVariable": "Udefinert inndatavariabel '{0}' ble funnet. Fjern eller definer '{0}' for å fortsette.",
+			"inputVariable.unknownType": "Inndatavariabelen '{0}' kan bare være av typen 'promptString', 'pickString' eller 'command'."
 		},
 		"vs/workbench/services/configurationResolver/common/variableResolver": {
 			"canNotFindFolder": "Kan ikke finne verdien av variabelen {0}. Mappen «{1}» finnes ikke.",

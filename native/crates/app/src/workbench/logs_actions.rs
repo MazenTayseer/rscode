@@ -1,6 +1,7 @@
 //! workbench/contrib/logs: Set Log Level..., Set Default Log Level, Show Window Log, Open Logs Folder and Open
 //! Extension Logs Folder (logs.contribution.ts, logsActions.ts), with output.contribution.ts Show Logs... and Open
-//! Log..., and logsDataCleaner.ts removing the folders of old sessions.
+//! Log..., and logsDataCleaner.ts removing the folders of old sessions. Configure Runtime Arguments
+//! (developerActions.ts) is here for argv.json, which Set Default Log Level writes.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -38,6 +39,15 @@ impl Workbench {
                 Ok(()) => Outcome::done(),
                 Err(error) => Outcome::error(&format!("cannot write {}: {error}", workbench.output.argv_file.display())),
             }
+        });
+        // developerActions.ts ConfigureRuntimeArgumentsAction.
+        self.commands.register("workbench.action.configureRuntimeArguments", |workbench, _, window, cx| {
+            let argv_file = workbench.output.argv_file.clone();
+            if let Err(error) = log_levels::create_default_argv(&argv_file) {
+                return Outcome::error(&format!("cannot create {}: {error}", argv_file.display()));
+            }
+            workbench.open_file(argv_file, true, window, cx);
+            Outcome::done()
         });
         self.commands.register("workbench.action.showWindowLog", |workbench, _, window, cx| {
             workbench.show_output_channel(WINDOW_LOG_ID, false, window, cx);

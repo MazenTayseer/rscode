@@ -22,6 +22,7 @@ use super::Workbench;
 use super::actions::when_saved;
 use super::auto_save::SaveReason;
 use super::host_requests::uri_parts;
+use super::modal_editor_group::PREFERENCES_EDITOR_SCHEME;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::text_input::SavePhase;
 use crate::commands::Outcome;
@@ -228,6 +229,14 @@ impl Workbench {
     /// clean one is written only with `force`; save participants run first unless skipped. The receiver answers
     /// whether the model was saved.
     pub(super) fn save_model_with(&mut self, scheme: String, path: PathBuf, reason: SaveReason, options: SaveOptions, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
+        // preferencesEditorInput.ts `SettingsEditor2Input` and the other preferences editors are not working
+        // copies: their placeholder model has no file system provider, so a save (Ctrl+S, force) is a no-op
+        // instead of an ENOPRO write to `vscode-settings:/settingseditor` (#850).
+        if scheme == PREFERENCES_EDITOR_SCHEME {
+            let (sender, receiver) = oneshot::channel();
+            let _ = sender.send(true);
+            return receiver;
+        }
         if scheme == SEARCH_EDITOR_SCHEME {
             return self.save_search_editor(path, cx);
         }

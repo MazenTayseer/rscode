@@ -1,8 +1,7 @@
 //! Frame time of a trackpad scroll on each scrolling surface of a 1440x900 workbench with every built-in extension
 //! installed and running: each frame is one 30px pixel wheel event, then the draw. Text is laid out by gpui's
-//! NoopTextSystem (CoreText needs the main thread, which libtest never gives) and nothing reaches the GPU. The gate
-//! is 8 ms at the median and p95, a 120 Hz frame. Run in release:
-//! `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture`.
+//! NoopTextSystem (CoreText needs the main thread, which libtest never gives) and nothing reaches the GPU.
+//! Run in release with `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,6 +20,26 @@ use crate::languages::Languages;
 use crate::theme::load_theme;
 
 const FRAMES: usize = 600;
+const FRAME_BUDGET_MS: f64 = 8.;
+
+fn check_scroll_frame_times(label: &str, times: &mut [f64]) {
+    times.sort_by(f64::total_cmp);
+    let count = times.len();
+    let (median, p95, p99, max) = (times[count / 2], times[count * 95 / 100], times[count * 99 / 100], times[count - 1]);
+    eprintln!("{label}: median {median:.2} ms, p95 {p95:.2} ms, p99 {p99:.2} ms, max {max:.2} ms");
+    assert!(median < FRAME_BUDGET_MS && p95 < FRAME_BUDGET_MS && p99 < FRAME_BUDGET_MS, "{label}: median {median:.2} ms, p95 {p95:.2} ms, p99 {p99:.2} ms, the gate is {FRAME_BUDGET_MS} ms");
+}
+
+#[test]
+#[should_panic(expected = "p95 2.00 ms, p99 8.00 ms")]
+fn scroll_frame_time_gate_rejects_slow_tail() {
+    let mut times = [2.; FRAMES];
+    times[..5].fill(9.);
+    check_scroll_frame_times("Synthetic scroll", &mut times);
+
+    times[0] = FRAME_BUDGET_MS;
+    check_scroll_frame_times("Synthetic scroll", &mut times);
+}
 
 struct Fixture {
     dir: PathBuf,
@@ -94,12 +113,40 @@ impl Fixture {
         let mut times: Vec<f64> = (0..FRAMES).map(|_| self.frame(Some(position))).collect();
         let moved = self.window.update(&mut self.cx, |workbench, _, _| scrolled(workbench)).unwrap();
         std::fs::remove_dir_all(&self.dir).unwrap();
+        check_scroll_frame_times(&format!("{surface}, scrolled {moved}"), &mut times);
         assert!(moved > min_scrolled, "{surface} scrolled {moved}");
-        times.sort_by(f64::total_cmp);
-        let (median, p95, max) = (times[times.len() / 2], times[times.len() * 95 / 100], times[times.len() - 1]);
-        eprintln!("{surface}, scrolled {moved}: median {median:.2} ms, p95 {p95:.2} ms, max {max:.2} ms");
-        assert!(median < 8. && p95 < 8., "{surface}: median {median:.2} ms, p95 {p95:.2} ms, the gate is 8 ms");
     }
+}
+
+fn expanded_explorer_fixture(name: &str, folders: usize, files_per_folder: usize) -> Fixture {
+    let mut fixture = fixture(name, "{}");
+    let folder = fixture.dir.join("folder");
+    let mut dirs = Vec::with_capacity(folders);
+    for index in 0..folders {
+        let dir = folder.join(format!("dir{index:02}"));
+        std::fs::create_dir(&dir).unwrap();
+        for file in 0..files_per_folder {
+            std::fs::write(dir.join(format!("file{file:02}.ts")), "").unwrap();
+        }
+        dirs.push(dir);
+    }
+
+    // Wait out the 100 ms window for sub-second mtimes on APFS (`explorer::settled_mtime`).
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    let root_uri = crate::editor::uri_string("file", &folder);
+    let expanded: Vec<_> = dirs.iter().map(|dir| format!("{root_uri}::{}", crate::editor::uri_string("file", dir))).collect();
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, _, cx| {
+            let tree = workbench.folder.as_mut().unwrap();
+            tree.restore_view_state(&json!({ "expanded": expanded }));
+            assert!(dirs.iter().all(|dir| tree.is_expanded(dir)));
+            cx.notify();
+        })
+        .unwrap();
+    fixture.cx.run_until_parked();
+    fixture
 }
 
 #[test]
@@ -110,6 +157,16 @@ fn explorer_scroll_frame_time() {
     fixture.frame(None);
     let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.explorer.scroll.bounds().center()).unwrap();
     fixture.measure("Explorer, 801 files", position, 5000., |workbench| f32::from(-workbench.explorer.scroll.offset().y));
+}
+
+#[test]
+#[ignore]
+fn expanded_explorer_scroll_frame_time() {
+    let mut fixture = expanded_explorer_fixture("expanded-explorer", 80, 150);
+    fixture.run("workbench.view.explorer", Vec::new());
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.explorer.scroll.bounds().center()).unwrap();
+    fixture.measure("Explorer, 80 expanded folders with 150 files each", position, 15000., |workbench| f32::from(-workbench.explorer.scroll.offset().y));
 }
 
 #[test]
@@ -130,6 +187,35 @@ fn editor_scroll_frame_time() {
     fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
     fixture.cx.run_until_parked();
     fixture.measure("Editor, 20000 lines", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
+}
+
+#[test]
+#[ignore]
+fn editor_among_notebook_tabs_scroll_frame_time() {
+    let mut fixture = fixture("editor-notebook-tabs", "{}");
+    let folder = fixture.dir.join("folder");
+    let cells: Vec<Value> = (0..60)
+        .map(|index| match index % 3 {
+            0 => json!({ "cellKind": 1, "language": "markdown", "source": format!("## Section {index}\n\nText of section {index}."), "outputs": [], "metadata": {} }),
+            _ => json!({ "cellKind": 2, "language": "python", "source": (0..12).map(|line| format!("value_{index}_{line} = compute({line})")).collect::<Vec<_>>().join("\n"), "outputs": [], "metadata": {} }),
+        })
+        .collect();
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            for notebook in 0..8 {
+                let uri = json!({ "scheme": "untitled", "authority": "", "path": format!("Untitled-{notebook}.ipynb"), "query": "", "fragment": "" });
+                let key = crate::notebook::uri_string(&uri);
+                workbench.host.notebooks.held.push(key.clone());
+                workbench.add_notebook(uri.clone(), "jupyter-notebook", &json!({ "cells": cells, "metadata": {} }), false, cx);
+                workbench.show_notebook(&key, &json!({}), window, cx).unwrap();
+                workbench.host.notebooks.held.clear();
+            }
+            workbench.open_file(folder.join("large.ts"), true, window, cx);
+        })
+        .unwrap();
+    fixture.cx.run_until_parked();
+    fixture.measure("Editor among 8 notebook tabs", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
 /// The editor of `editor_scroll_frame_time` tokenized by VS Code's tree-sitter grammar, its parse done.
@@ -188,6 +274,14 @@ fn settings_scroll_frame_time() {
         .unwrap();
     fixture.cx.run_until_parked();
     fixture.measure("Settings, whole tree", point(px(900.), px(500.)), 100., |workbench| workbench.settings_editor.tree.logical_scroll_top().item_ix as f32);
+}
+
+#[test]
+#[ignore]
+fn settings_search_scroll_frame_time() {
+    let mut fixture = fixture("settings-search", "{}");
+    fixture.run("workbench.action.openSettings2", vec![json!("editor")]);
+    fixture.measure("Settings, search for 'editor'", point(px(900.), px(500.)), 100., |workbench| workbench.settings_editor.tree.logical_scroll_top().item_ix as f32);
 }
 
 /// Five repositories of 150 changes each, registered as the git extension registers them.
@@ -300,26 +394,13 @@ fn notebook_scroll_frame_time() {
 #[test]
 #[ignore]
 fn editor_beside_expanded_explorer_scroll_frame_time() {
-    let mut fixture = fixture("editor-expanded-explorer", "{}");
-    let folder = fixture.dir.join("folder");
-    for index in 0..40 {
-        let dir = folder.join(format!("dir{index:02}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        for file in 0..40 {
-            std::fs::write(dir.join(format!("file{file:02}.ts")), "").unwrap();
-        }
-    }
-    // Past the folders' racy mtime window, so the Explorer reads them from its cache as it would a minute later.
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let file = folder.join("large.ts");
+    let mut fixture = expanded_explorer_fixture("editor-expanded-explorer", 40, 40);
+    let file = fixture.dir.join("folder/large.ts");
     fixture
         .window
         .update(&mut fixture.cx, |workbench, window, cx| {
             workbench.open_file(file.clone(), true, window, cx);
             let tree = workbench.folder.as_mut().unwrap();
-            for index in 0..40 {
-                tree.toggle(&folder.join(format!("dir{index:02}")));
-            }
             tree.click_select(&file, false, false);
         })
         .unwrap();

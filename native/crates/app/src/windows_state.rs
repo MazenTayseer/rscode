@@ -8,6 +8,7 @@ use gpui::{App, Bounds, DisplayId, Pixels, Window, WindowBounds, point, px, size
 use serde_json::{Value, json};
 use storage::state::FileStorage;
 
+use crate::keybindings::Os;
 use crate::uri::Uri;
 
 const WINDOWS_STATE_KEY: &str = "windowsState";
@@ -89,8 +90,29 @@ pub fn stored_ui_state(user_data: &Path, window: &WindowState, first_window: boo
     last_closed.or(last_active).filter(|_| first_window).and_then(|last| last.ui)
 }
 
+/// windowsStateHandler.ts `doGetNewWindowState` for a window without a stored state.
+pub fn new_window_bounds(os: Os, last_active: Option<WindowBounds>, bounds: Bounds<Pixels>, open: &[Bounds<Pixels>], setting: impl Fn(&str) -> Option<Value>) -> WindowBounds {
+    let dimensions = setting("window.newWindowDimensions");
+    match (dimensions.as_ref().and_then(Value::as_str).unwrap_or("default"), last_active) {
+        ("maximized", _) => WindowBounds::Maximized(bounds),
+        ("fullscreen", _) => WindowBounds::Fullscreen(bounds),
+        // windowsStateHandler.ts (vscode#19331): inherit only the mode of a full-screen window.
+        ("inherit" | "offset", Some(WindowBounds::Fullscreen(_))) => WindowBounds::Fullscreen(bounds),
+        ("inherit", Some(inherited)) => inherited,
+        ("offset", Some(WindowBounds::Windowed(inherited))) => WindowBounds::Windowed(cascade(inherited, open)),
+        ("offset", Some(inherited)) => inherited,
+        // GPUI shows the NSWindow before handing it to the app. Request the new Space at creation and
+        // keep the new window's own restore bounds. window.ts `useNativeFullScreen`: native tabs require it.
+        ("default", Some(WindowBounds::Fullscreen(_))) if os == Os::Macintosh
+            && (setting("window.nativeFullScreen") != Some(Value::Bool(false)) || setting("window.nativeTabs") == Some(Value::Bool(true))) => {
+            WindowBounds::Fullscreen(cascade(bounds, open))
+        }
+        _ => WindowBounds::Windowed(cascade(bounds, open)),
+    }
+}
+
 /// `ensureNoOverlap`: 30 points right and down until no open window shares the left or top edge.
-pub fn cascade(mut bounds: Bounds<Pixels>, open: &[Bounds<Pixels>]) -> Bounds<Pixels> {
+fn cascade(mut bounds: Bounds<Pixels>, open: &[Bounds<Pixels>]) -> Bounds<Pixels> {
     while open.iter().any(|other| other.origin.x == bounds.origin.x || other.origin.y == bounds.origin.y) {
         bounds.origin = bounds.origin + point(px(30.), px(30.));
     }
@@ -338,6 +360,39 @@ mod tests {
         assert_eq!(take_exact_restore(&dir), Some(ExactRestore { hide_application: true }));
         assert_eq!(take_exact_restore(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_default_new_window_follows_native_full_screen_only_on_mac() {
+        let bounds = Bounds::new(point(px(100.), px(50.)), size(px(1024.), px(768.)));
+        let previous = Bounds::new(point(px(20.), px(40.)), size(px(800.), px(600.)));
+        let fullscreen = Some(WindowBounds::Fullscreen(previous));
+        let new = |os, last, settings: Value| new_window_bounds(os, last, bounds, &[], |key| settings.get(key).cloned());
+        let windowed = WindowBounds::Windowed(bounds);
+        assert_eq!(new(Os::Macintosh, fullscreen, json!({"window.newWindowDimensions": "default"})), WindowBounds::Fullscreen(bounds));
+        assert_eq!(new(Os::Macintosh, Some(WindowBounds::Windowed(previous)), json!({})), windowed);
+        assert_eq!(new(Os::Macintosh, None, json!({})), windowed);
+        assert_eq!(new(Os::Macintosh, fullscreen, json!({"window.nativeFullScreen": false})), windowed);
+        assert_eq!(new(Os::Macintosh, fullscreen, json!({"window.nativeFullScreen": false, "window.nativeTabs": true})), WindowBounds::Fullscreen(bounds));
+        for os in [Os::Linux, Os::Windows] {
+            assert_eq!(new(os, fullscreen, json!({})), windowed);
+        }
+    }
+
+    #[test]
+    fn explicit_new_window_dimensions_take_precedence_over_native_full_screen() {
+        let bounds = Bounds::new(point(px(100.), px(50.)), size(px(1024.), px(768.)));
+        let previous = Bounds::new(point(px(20.), px(40.)), size(px(800.), px(600.)));
+        let new = |dimensions: &str, last| new_window_bounds(Os::Macintosh, Some(last), bounds, &[], |key| {
+            (key == "window.newWindowDimensions").then(|| json!(dimensions))
+        });
+        let fullscreen = WindowBounds::Fullscreen(previous);
+        assert_eq!(new("maximized", fullscreen), WindowBounds::Maximized(bounds));
+        for dimensions in ["inherit", "offset"] {
+            assert_eq!(new(dimensions, fullscreen), WindowBounds::Fullscreen(bounds));
+            assert_eq!(new(dimensions, WindowBounds::Windowed(previous)), WindowBounds::Windowed(previous));
+        }
+        assert_eq!(new("fullscreen", WindowBounds::Windowed(previous)), WindowBounds::Fullscreen(bounds));
     }
 
     #[test]

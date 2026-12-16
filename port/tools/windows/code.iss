@@ -1,5 +1,5 @@
 ; The user setup of RSCode, upstream's build/win32/code.iss with InstallTarget "user": {userpf}\<NameLong>,
-; Start menu entry, Explorer "Open with" entries, App Paths and {app}\bin on the user PATH. Unsigned (port/notes.md
+; Start menu entry, Explorer "Open with" entries, App Paths and {app}\bin on the user PATH. Signed after compilation for releases (port/notes.md
 ; milestone 24). Left out: file associations, the background update (inno_updater), the Windows 11 context menu
 ; package and the tunnel service. Built by port/tools/windows/user-setup:
 ;   iscc /DSourceDir=<package folder> /DOutputDir=<dir> /DArch=x64|arm64 /DVersion=<display version>
@@ -36,6 +36,10 @@ VersionInfoVersion={#RawVersion}
 ArchitecturesAllowed={#Arch == "arm64" ? "arm64" : "x64compatible and not arm64"}
 ArchitecturesInstallIn64BitMode={#Arch == "arm64" ? "arm64" : "x64compatible"}
 WizardStyle=modern
+WizardImageFile={#RepoDir}\port\assets\wizard.bmp
+WizardSmallImageFile={#RepoDir}\port\assets\wizard-small.bmp
+WizardImageStretch=yes
+DisableWelcomePage=no
 CloseApplications=force
 DefaultDirName={userpf}\{#NameLong}
 PrivilegesRequired=lowest

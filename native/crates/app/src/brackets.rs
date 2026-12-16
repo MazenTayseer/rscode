@@ -291,6 +291,10 @@ impl BracketCache {
         BracketCache { lines: vec![None; line_count], ..BracketCache::default() }
     }
 
+    pub fn has_pending_edits(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
     /// `handleContentChanged` after lines `start..=end` were replaced by `new_line_count` lines.
     pub fn accept_edit(&mut self, start: usize, end: usize, new_line_count: usize) {
         self.lines.splice(start..=end, (0..new_line_count).map(|_| None));

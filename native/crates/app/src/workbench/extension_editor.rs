@@ -173,7 +173,7 @@ impl Workbench {
 
     /// Runs each render: the active extension editor's markdown has its webview, the others none.
     pub(super) fn update_extension_editor_webviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::webview::supported() {
+        if self.extension_editors.is_empty() || !crate::webview::supported() {
             return;
         }
         let active = self.editors.active().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
@@ -747,7 +747,8 @@ fn format_size(size: u64) -> String {
         _ if size < KB => crate::nls::localize_args("vs/platform/files/common/files#sizeB", "{0}B", &[&size.to_string()]),
         _ if size < KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeKB", "{0}KB", &[&format!("{:.2}", size / KB)]),
         _ if size < KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeMB", "{0}MB", &[&format!("{:.2}", size / KB / KB)]),
-        _ => crate::nls::localize_args("vs/platform/files/common/files#sizeGB", "{0}GB", &[&format!("{:.2}", size / KB / KB / KB)]),
+        _ if size < KB * KB * KB * KB => crate::nls::localize_args("vs/platform/files/common/files#sizeGB", "{0}GB", &[&format!("{:.2}", size / KB / KB / KB)]),
+        _ => crate::nls::localize_args("vs/platform/files/common/files#sizeTB", "{0}TB", &[&format!("{:.2}", size / KB / KB / KB / KB)]),
     }
 }
 
@@ -841,6 +842,7 @@ mod tests {
         assert_eq!(group_thousands(999), "999");
         assert_eq!(format_size(512), "512B");
         assert_eq!(format_size(2048), "2.00KB");
+        assert_eq!(format_size(3 * 1024 * 1024 * 1024 * 1024), "3.00TB");
         let day = 86_400_000.;
         let now = 1_000_000_000_000.;
         assert_eq!(from_now_at(now - 5. * day, now), "5 days ago");

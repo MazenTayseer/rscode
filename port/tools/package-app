@@ -8,6 +8,7 @@
 //   VERSION (default the VS Code tree's), PRERELEASE=1 (a pre-release: quality insider, version <VERSION>-insider; else quality stable), TAG (the GitHub release tag, default v<display version>, app-files.ts displayVersion),
 //   PRODUCT (a JSON object merged into product.json, for tests: '{"updateUrl": "http://127.0.0.1:8080"}'),
 //   ARCH (arm64 or x64, default the host's; for another arch first `cargo gc build --release -p app --target <triple>`)
+// DMG=1 also builds a Finder disk image for manual installs (requires uvx).
 // Next to the app it writes the update zip and the feed entries of port/notes.md "Update feed", per platform and arch:
 //   RSCode-<display version>-darwin-<arch>.zip and darwin-<arch>-prerelease.json, and darwin-<arch>.json unless PRERELEASE=1.
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -29,102 +30,133 @@ if (arch !== 'arm64' && arch !== 'x64') {
 }
 const rustTarget = arch === 'x64' ? 'x86_64-apple-darwin' : 'aarch64-apple-darwin';
 const machOArch = arch === 'x64' ? 'x86_64' : 'arm64';
-// A stale bundle ships extension host code without the current patches (a mirror's out-exthost from an older sync).
-// shortcut: compares with the port's inputs only, not the VS Code tree's src, which is pinned to the release tag.
-const bundleTime = statSync('out-exthost/bootstrap-exthost.js').mtimeMs;
-const exthostInputs = ['port/tools/build-exthost', 'port/product.json', ...new Bun.Glob('port/patches/src-*.patch').scanSync()];
-const newerInputs = exthostInputs.filter(input => statSync(input).mtimeMs > bundleTime);
-if (newerInputs.length) {
-	throw new Error(`out-exthost is older than ${newerInputs.join(', ')}: run port/tools/build-exthost`);
-}
-const product = await buildProduct();
-const version = product.version;
-
-rmSync(out, { recursive: true, force: true });
 const contents = join(out, 'Contents');
 const app = join(contents, 'Resources/app');
-mkdirSync(join(contents, 'MacOS'), { recursive: true });
-mkdirSync(app, { recursive: true });
 
-cpSync(arch === hostArch ? 'native/target/release/rscode' : `native/target/${rustTarget}/release/rscode`, join(contents, 'MacOS/rscode'));
-cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'MacOS/bun'));
-// gulpfile.vscode.ts: the shell command's script, with the app binary for Electron's (cli.rs takes the CLI part).
-const shellCommand = readFileSync(join(vscodeSrc, 'resources/darwin/bin/code.sh'), 'utf8').replaceAll('@@APPNAME@@', product.applicationName).replaceAll('@@NAME@@', 'rscode');
-mkdirSync(join(app, 'bin'));
-writeFileSync(join(app, 'bin/code'), shellCommand, { mode: 0o755 });
-writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
-// codesign --strict refuses a bundle with a dangling link: copyAppFiles removes them.
-const copiedEntries = await copyAppFiles(app, extensionsDir, platform, arch);
-
-const machO = [];
-for (const line of (await Bun.$`find ${contents} -type f -print0 | xargs -0 file -F ${'\t'}`.text()).split('\n')) {
-	const [file, kind] = line.split('\t');
-	if (kind?.trim().startsWith('Mach-O')) {
-		machO.push(file);
-	}
-}
-// The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.
-for (const file of machO.filter(file => file.endsWith('.node'))) {
-	if ((await Bun.$`lipo -archs ${file}`.text()).trim() !== machOArch) {
-		await rebuildNativeModule(file, app, copiedEntries, [`--arch=${arch}`]);
-		// kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
-		if ((await Bun.$`lipo -archs ${file}`.text()).trim() !== machOArch) {
-			await Bun.$`lipo ${file} -thin ${machOArch} -output ${file}`;
+async function machOFiles() {
+	const machO = [];
+	for (const line of (await Bun.$`find ${contents} -type f -print0 | xargs -0 file -F ${'\t'}`.text()).split('\n')) {
+		const [file, kind] = line.split('\t');
+		if (kind?.trim().startsWith('Mach-O')) {
+			machO.push(file);
 		}
 	}
-}
-const wrongArch = [];
-for (const file of machO) {
-	const archs = (await Bun.$`lipo -archs ${file}`.text()).trim();
-	if (archs !== machOArch) {
-		wrongArch.push(`${relative(out, file)} (${archs})`);
-	}
-}
-if (wrongArch.length) {
-	throw new Error(`not ${machOArch}: ${wrongArch.join(', ')}`);
+	return machO;
 }
 
-// Info.plist: the reference build's document types (build/lib/electron.ts), the port's names and URL protocol.
-const reference = JSON.parse(await Bun.$`plutil -convert json -o - ${join(ref, '.build/electron/Code - OSS.app/Contents/Info.plist')}`.text());
-const plist = {
-	CFBundleDevelopmentRegion: 'en',
-	CFBundleDisplayName: product.nameLong,
-	CFBundleName: product.nameShort,
-	CFBundleExecutable: 'rscode',
-	CFBundleIconFile: 'AppIcon',
-	CFBundleIconName: 'AppIcon',
-	CFBundleIdentifier: product.darwinBundleIdentifier,
-	CFBundleInfoDictionaryVersion: '6.0',
-	CFBundlePackageType: 'APPL',
-	CFBundleShortVersionString: version,
-	CFBundleVersion: version,
-	CFBundleDocumentTypes: reference.CFBundleDocumentTypes,
-	CFBundleURLTypes: [{ CFBundleTypeRole: 'Viewer', CFBundleURLName: product.nameLong, CFBundleURLSchemes: [product.urlProtocol] }],
-	LSApplicationCategoryType: 'public.app-category.developer-tools',
-	// libghostty-vt builds for macOS 13.0 at the least: Ghostty's Config.zig forces it on a macOS host.
-	LSMinimumSystemVersion: '13.0',
-	NSHighResolutionCapable: true,
-	// Electron's Info.plist carries these two, which is why the reference build asks for access and shows up in
-	// System Settings. Without them macOS denies the microphone and the camera without a prompt, so an extension
-	// that records from the extension host (speech to text) gets silence.
-	NSMicrophoneUsageDescription: `${product.nameLong} needs access to the microphone.`,
-	NSCameraUsageDescription: `${product.nameLong} needs access to the camera.`,
-	NSSupportsAutomaticGraphicsSwitching: true,
-	NSPrincipalClass: 'NSApplication',
-	NSHumanReadableCopyright: 'Copyright (C) RSCode contributors and Microsoft Corporation. Apache License 2.0, portions MIT License.',
-};
-writeFileSync(join(contents, 'Info.plist.json'), JSON.stringify(plist));
-await Bun.$`plutil -convert xml1 -o ${join(contents, 'Info.plist')} ${join(contents, 'Info.plist.json')}`;
-rmSync(join(contents, 'Info.plist.json'));
-writeFileSync(join(contents, 'PkgInfo'), 'APPL????');
-// actool writes Assets.car (the Liquid Glass icon in every appearance) and AppIcon.icns (macOS 15 and older); it
-// exits 0 without writing either when the .icon folder is not named AppIcon.icon, and fails on a relative path.
-await Bun.$`xcrun actool ${join(root, 'port/AppIcon.icon')} --compile ${join(contents, 'Resources')} --platform macosx --minimum-deployment-target ${plist.LSMinimumSystemVersion} --app-icon AppIcon --output-partial-info-plist /dev/null --errors`;
-if (!existsSync(join(contents, 'Resources/Assets.car')) || !existsSync(join(contents, 'Resources/AppIcon.icns'))) {
-	throw new Error('actool wrote no app icon');
+async function prepare() {
+	// A stale bundle ships extension host code without the current patches (a mirror's out-exthost from an older sync).
+	// shortcut: compares with the port's inputs only, not the VS Code tree's src, which is pinned to the release tag.
+	const bundleTime = statSync('out-exthost/bootstrap-exthost.js').mtimeMs;
+	const exthostInputs = ['port/tools/build-exthost', 'port/product.json', ...new Bun.Glob('port/patches/src-*.patch').scanSync()];
+	const newerInputs = exthostInputs.filter(input => statSync(input).mtimeMs > bundleTime);
+	if (newerInputs.length) {
+		throw new Error(`out-exthost is older than ${newerInputs.join(', ')}: run port/tools/build-exthost`);
+	}
+	const product = await buildProduct();
+	const version = product.version;
+
+	rmSync(out, { recursive: true, force: true });
+	mkdirSync(join(contents, 'MacOS'), { recursive: true });
+	mkdirSync(app, { recursive: true });
+
+	cpSync(arch === hostArch ? 'native/target/release/rscode' : `native/target/${rustTarget}/release/rscode`, join(contents, 'MacOS/rscode'));
+	cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'MacOS/bun'));
+	// gulpfile.vscode.ts: the shell command's script, with the app binary for Electron's (cli.rs takes the CLI part).
+	const shellCommand = readFileSync(join(vscodeSrc, 'resources/darwin/bin/code.sh'), 'utf8').replaceAll('@@APPNAME@@', product.applicationName).replaceAll('@@NAME@@', 'rscode');
+	mkdirSync(join(app, 'bin'));
+	writeFileSync(join(app, 'bin/code'), shellCommand, { mode: 0o755 });
+	writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
+	// codesign --strict refuses a bundle with a dangling link: copyAppFiles removes them.
+	const copiedEntries = await copyAppFiles(app, extensionsDir, platform, arch);
+
+	const machO = await machOFiles();
+	// The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.
+	for (const file of machO.filter(file => file.endsWith('.node'))) {
+		if ((await Bun.$`lipo -archs ${file}`.text()).trim() !== machOArch) {
+			await rebuildNativeModule(file, app, copiedEntries, [`--arch=${arch}`]);
+			// kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
+			if ((await Bun.$`lipo -archs ${file}`.text()).trim() !== machOArch) {
+				await Bun.$`lipo ${file} -thin ${machOArch} -output ${file}`;
+			}
+		}
+	}
+	const wrongArch = [];
+	for (const file of machO) {
+		const archs = (await Bun.$`lipo -archs ${file}`.text()).trim();
+		if (archs !== machOArch) {
+			wrongArch.push(`${relative(out, file)} (${archs})`);
+		}
+	}
+	if (wrongArch.length) {
+		throw new Error(`not ${machOArch}: ${wrongArch.join(', ')}`);
+	}
+
+	// Info.plist: the reference build's document types (build/lib/electron.ts), the port's names and URL protocol.
+	const reference = JSON.parse(await Bun.$`plutil -convert json -o - ${join(ref, '.build/electron/Code - OSS.app/Contents/Info.plist')}`.text());
+	const plist = {
+		CFBundleDevelopmentRegion: 'en',
+		CFBundleDisplayName: product.nameLong,
+		CFBundleName: product.nameShort,
+		CFBundleExecutable: 'rscode',
+		CFBundleIconFile: 'AppIcon',
+		CFBundleIconName: 'AppIcon',
+		CFBundleIdentifier: product.darwinBundleIdentifier,
+		CFBundleInfoDictionaryVersion: '6.0',
+		CFBundlePackageType: 'APPL',
+		CFBundleShortVersionString: version,
+		CFBundleVersion: version,
+		CFBundleDocumentTypes: reference.CFBundleDocumentTypes,
+		CFBundleURLTypes: [{ CFBundleTypeRole: 'Viewer', CFBundleURLName: product.nameLong, CFBundleURLSchemes: [product.urlProtocol] }],
+		LSApplicationCategoryType: 'public.app-category.developer-tools',
+		// libghostty-vt builds for macOS 13.0 at the least: Ghostty's Config.zig forces it on a macOS host.
+		LSMinimumSystemVersion: '13.0',
+		NSHighResolutionCapable: true,
+		// Electron's Info.plist carries these two, which is why the reference build asks for access and shows up in
+		// System Settings. Without them macOS denies the microphone and the camera without a prompt, so an extension
+		// that records from the extension host (speech to text) gets silence.
+		NSMicrophoneUsageDescription: `${product.nameLong} needs access to the microphone.`,
+		NSCameraUsageDescription: `${product.nameLong} needs access to the camera.`,
+		NSSupportsAutomaticGraphicsSwitching: true,
+		NSPrincipalClass: 'NSApplication',
+		NSHumanReadableCopyright: 'Copyright (C) RSCode contributors and Microsoft Corporation. Apache License 2.0, portions MIT License.',
+	};
+	writeFileSync(join(contents, 'Info.plist.json'), JSON.stringify(plist));
+	await Bun.$`plutil -convert xml1 -o ${join(contents, 'Info.plist')} ${join(contents, 'Info.plist.json')}`;
+	rmSync(join(contents, 'Info.plist.json'));
+	writeFileSync(join(contents, 'PkgInfo'), 'APPL????');
+	// actool writes Assets.car (the Liquid Glass icon in every appearance) and AppIcon.icns (macOS 15 and older); it
+	// exits 0 without writing either when the .icon folder is not named AppIcon.icon, and fails on a relative path.
+	await Bun.$`xcrun actool ${join(root, 'port/AppIcon.icon')} --compile ${join(contents, 'Resources')} --platform macosx --minimum-deployment-target ${plist.LSMinimumSystemVersion} --app-icon AppIcon --output-partial-info-plist /dev/null --errors`;
+	if (!existsSync(join(contents, 'Resources/Assets.car')) || !existsSync(join(contents, 'Resources/AppIcon.icns'))) {
+		throw new Error('actool wrote no app icon');
+	}
+	for (const icon of new Set<string>(reference.CFBundleDocumentTypes.map((type: { CFBundleTypeIconFile: string }) => type.CFBundleTypeIconFile))) {
+		cpSync(join(vscodeSrc, 'resources/darwin', icon), join(contents, 'Resources', icon));
+	}
+	return { product, machO };
 }
-for (const icon of new Set<string>(reference.CFBundleDocumentTypes.map((type: { CFBundleTypeIconFile: string }) => type.CFBundleTypeIconFile))) {
-	cpSync(join(vscodeSrc, 'resources/darwin', icon), join(contents, 'Resources', icon));
+
+// A clean signing runner receives the bundle only. It never runs build scripts or binaries from the archive.
+const signingKeychain = process.env.RSCODE_SIGNING_KEYCHAIN;
+const { product, machO } = signingKeychain ? {
+	product: JSON.parse(readFileSync(join(app, 'product.json'), 'utf8')),
+	machO: await machOFiles(),
+} : await prepare();
+if (signingKeychain) {
+	const bundleId = (await Bun.$`plutil -extract CFBundleIdentifier raw ${join(contents, 'Info.plist')}`.text()).trim();
+	if (!process.env.GITHUB_SHA || bundleId !== product.darwinBundleIdentifier || !identity || identity === '-' || process.env.NOTARIZE !== '1' || product.commit !== process.env.GITHUB_SHA
+		|| product.darwinBundleIdentifier !== JSON.parse(readFileSync('port/product.json', 'utf8')).darwinBundleIdentifier) {
+		throw new Error('Invalid release signing inputs');
+	}
+	await Bun.$`lipo ${join(contents, 'MacOS/rscode')} -verify_arch ${machOArch}`;
+}
+if (process.env.GITHUB_REF?.startsWith('refs/tags/') && process.env.GITHUB_REF !== `refs/tags/v${displayVersion(product)}`) {
+	throw new Error('Release tag does not match the bundle version');
+}
+if (!signingKeychain && process.env.STAGE_MACOS === '1') {
+	await Bun.$`ditto -c -k --norsrc --noextattr --keepParent ${out} ${out + '.zip'}`;
+	process.exit(0);
 }
 
 // Every Mach-O inside is signed first (native modules, ripgrep, bun), then the app; bun needs JIT and the
@@ -146,27 +178,27 @@ const binaries = machO.filter(file => file.startsWith(app));
 const timestamp = identity === '-' ? '--timestamp=none' : '--timestamp';
 // The Developer ID key sits in the login keychain, which stays locked in an ssh session (errSecInternalComponent):
 // signing with it runs as a script opened in the GUI session.
-const keychain = identity === '-' ? '' : `--keychain ${shellQuote(join(process.env.HOME!, 'Library/Keychains/login.keychain-db'))}`;
+const keychain = identity === '-' ? '' : `--keychain ${shellQuote(signingKeychain ?? join(process.env.HOME!, 'Library/Keychains/login.keychain-db'))}`;
 const sign = (paths: string[], withEntitlements: boolean) =>
 	`codesign --force ${timestamp} --options runtime ${keychain} --sign ${shellQuote(identity)} ${withEntitlements ? `--entitlements ${shellQuote(entitlements)}` : ''} ${paths.map(shellQuote).join(' ')}`;
 const commands = [...(binaries.length ? [sign(binaries, false)] : []), sign([join(contents, 'MacOS/bun')], true), sign([out], true)];
-const signed = identity === '-' ? await Bun.$`bash -ec ${commands.join('\n')}`.nothrow() : await inGuiSession('sign', commands);
+const signed = signingKeychain || identity === '-' ? await Bun.$`bash -ec ${commands.join('\n')}`.nothrow() : await inGuiSession('sign', commands);
 rmSync(entitlements);
 if (signed.exitCode !== 0) {
 	console.log(`codesign failed: ${signed.stderr.toString().trim()}`);
 	process.exit(1);
 }
 
-// NOTARIZE=1 submits the signed app with the notarytool profile vsrustium-notary (stored once by Artur in the
-// Studio's login keychain: xcrun notarytool store-credentials vsrustium-notary --apple-id <id> --team-id N529W98U62)
-// and staples the ticket.
+// The Studio keeps this profile in the login keychain. CI creates it in the temporary keychain.
 if (process.env.NOTARIZE === '1') {
 	const zip = `${out}.zip`;
-	const notarized = await inGuiSession('notarize', [
+	const notarize = [
 		`ditto -c -k --keepParent ${shellQuote(out)} ${shellQuote(zip)}`,
-		`xcrun notarytool submit ${shellQuote(zip)} --keychain-profile vsrustium-notary --wait`,
+		`xcrun notarytool submit ${shellQuote(zip)} --keychain-profile vsrustium-notary ${signingKeychain ? keychain : ''} --wait`,
 		`xcrun stapler staple ${shellQuote(out)}`,
-	]);
+		`xcrun stapler validate ${shellQuote(out)}`,
+	];
+	const notarized = signingKeychain ? await Bun.$`bash -ec ${notarize.join('\n')}`.nothrow() : await inGuiSession('notarize', notarize);
 	rmSync(zip, { force: true });
 	console.log(`notarization: exit ${notarized.exitCode}\n${notarized.stderr.toString().trim()}`);
 	if (notarized.exitCode !== 0) {
@@ -185,7 +217,19 @@ if (verify.exitCode === 0) {
 	if ((await Bun.$`zipinfo -1 ${zip}`.text()).split('\n').some((entry) => entry.split('/').at(-1)!.startsWith('._'))) {
 		throw new Error(`${zip} holds AppleDouble ._ files`);
 	}
+	if (process.env.DMG === '1') {
+		const dmg = zip.replace(/\.zip$/, '.dmg');
+		await Bun.$`uvx --from dmgbuild==1.6.7 dmgbuild -s port/tools/dmg.py -D app=${out} RSCode ${dmg}`;
+	}
 	await writeFeedEntries(zip, product, platform, arch);
+}
+if (signingKeychain) {
+	// Hosted images can disable assessments globally. Check distribution policy and the ticket explicitly.
+	if (verify.exitCode !== 0) {
+		process.exit(verify.exitCode);
+	}
+	await Bun.$`syspolicy_check distribution ${out}`;
+	process.exit(0);
 }
 const size = (await Bun.$`du -sh ${out}`.text()).split('\t')[0];
 console.log(`size ${size}`);

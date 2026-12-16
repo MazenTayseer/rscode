@@ -36,10 +36,12 @@ The margins come from the spread of the samples in `port/results/benchmark.md`. 
 | Typing in a 50,000-line TypeScript file | Under 16 ms per edit at p95 | `app/src/syntax.rs::typing_latency_on_a_large_file` |
 | Comment and trim whitespace on that file | Under 16 ms | the same test |
 | The same with VS Code's tree-sitter grammar | Under 16 ms of main thread per edit at p95; the background's parse and chunks reported apart | `app/src/syntax.rs::typing_latency_on_a_large_file_with_tree_sitter` |
-| Scroll frame: Explorer, editor (plain, with extension decorations on every line, and tokenized by tree-sitter), Extensions, Settings, Source Control (750 changes), the focused Explorer beside Source Control, Problems (3000 markers), the editor with its file focused in an expanded Explorer, a notebook of 200 cells | Under 8 ms at the median and at p95 | `app/src/workbench/scroll_frame_time.rs` |
+| Scroll frame: Explorer (flat and with 80 expanded folders of 150 files each), editor (plain, with extension decorations on every line, and tokenized by tree-sitter), Extensions, Settings (whole tree and search results for `editor`), Source Control (750 changes), the focused Explorer beside Source Control, Problems (3000 markers), the editor with its file focused in an expanded Explorer, a notebook of 200 cells, the editor beside 8 notebook tabs | Under 8 ms at the median, p95, and p99 | `app/src/workbench/scroll_frame_time.rs` |
 | A change inside one part draws only that part | Render counts | `app/src/workbench/part_view/tests.rs` |
 
 16 ms is one frame at 60 Hz. 8 ms is one frame at 120 Hz. The gate values are constants in the tests, so the test is the one place to change them.
+
+The scroll gate measures 600 wheel events and draws per case, checks that the viewport moved, and reports the median, p95, p99, and maximum.
 
 ### No budget yet
 
@@ -102,7 +104,7 @@ The machine is shared, and its load changes a time by about 30%. Check the load 
 |---|---|---|
 | Whole-app budgets | `port/tools/bench > run.tsv`, then `bun port/tools/bench-check.ts run.tsv` | A median is over its budget by more than its margin |
 | Typing | `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture` (also runs the tree-sitter variant) | p95 per edit is 16 ms or more, on the main thread for tree-sitter |
-| Scroll frames | `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1` | A median or p95 is 8 ms or more. The same filter runs `app/src/workbench/scroll_frame_time.rs::terminal_typing_frame_time`: p95 per frame is 16 ms or more |
+| Scroll frames | `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1` | A median, p95, or p99 is 8 ms or more. The same filter runs `app/src/workbench/scroll_frame_time.rs::terminal_typing_frame_time`, which fails at p95 of 16 ms or more |
 | Render counts | `port/tools/cargo-test part_view` | A part draws that did not change |
 | Quick Open | `cargo gc test --release -p app -- --ignored quick_open_keystroke_time --nocapture` | Scoring 100,000 files takes 150 ms or more per keystroke |
 | Command Palette | `cargo gc test --release -p app -- --ignored command_palette_keystroke_time --nocapture` | Filtering the palette menu's commands while typing "toggle word wrap" takes 16 ms or more per keystroke |

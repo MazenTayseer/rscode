@@ -175,7 +175,7 @@ use exthost::main_thread_storage::MainThreadStorage;
 use exthost::scan::{ScannedExtension, scan_builtin_extensions};
 use exthost::session::SessionPaths;
 use exthost::Runtime;
-use gpui::{App, Bounds, Keystroke, TitlebarOptions, Window, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use gpui::{App, Bounds, Keystroke, TitlebarOptions, Window, WindowOptions, point, prelude::*, px, size};
 use gpui_platform::application;
 use serde_json::json;
 use anyhow::Context as _;
@@ -203,7 +203,8 @@ fn main() -> anyhow::Result<()> {
     }
     let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
-    let user_data = match flag_value("--user-data-dir") {
+    let startup_args = &args[if cli_start { 2 } else { 1 }..];
+    let user_data = match argv::user_data_dir(startup_args) {
         Some(dir) => PathBuf::from(dir),
         None => default_user_data()?,
     };
@@ -249,9 +250,25 @@ fn main() -> anyhow::Result<()> {
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
     // Typed before the capture, as port/tools/ref-screenshot types KEYS into the reference.
     let screenshot_keys: Vec<Keystroke> = flag_value("--screenshot-keys").unwrap_or_default().split_whitespace().map(parse_keystroke).collect::<Result<_, _>>()?;
+    // Before any scan: the display language decides the manifests' messages and the `--goto` error below
+    // (argvHelper.ts), so the NLS resolves before they are built.
+    let home = home_dir().unwrap_or_default();
+    let locale = nls::user_locale(flag_value("--locale").as_deref(), &output::log_levels::argv_file(&home));
+    perf::mark("code/willGenerateNls");
+    let resolved = exthost::language_packs::resolve_nls(&user_data, &locale);
+    nls::init(&resolved);
+    exthost::language_packs::set_nls(&user_data, resolved);
+    perf::mark("code/didGenerateNls");
     // argvHelper.ts `parseMainProcessArgv`: an invalid `--goto` ends the start.
     let parsed = match argv::parse_and_validate(&args[1..]) {
-        Ok((parsed, _)) => parsed,
+        Ok((parsed, warnings)) => {
+            // `parseMainProcessArgv`'s reporter prints as it parses; a launch through the cli script already
+            // printed them there (in English, as upstream's cli bootstraps its NLS as `en`).
+            for warning in &warnings {
+                eprintln!("{warning}");
+            }
+            parsed
+        }
         Err(error) => anyhow::bail!(error),
     };
     let positional = &parsed.positional;
@@ -271,14 +288,6 @@ fn main() -> anyhow::Result<()> {
     let export_default_keybindings = (args.iter().any(|arg| arg == "--export-default-keybindings") && !product::is_stable()).then(|| {
         flag_value("--export-default-keybindings").filter(|folder| !folder.starts_with("--")).map_or_else(|| app_root.join("doc"), |folder| working_dir.join(folder))
     });
-    // Before any scan: the display language decides the manifests' messages.
-    let home = home_dir().unwrap_or_default();
-    let locale = nls::user_locale(flag_value("--locale").as_deref(), &output::log_levels::argv_file(&home));
-    perf::mark("code/willGenerateNls");
-    let resolved = exthost::language_packs::resolve_nls(&user_data, &locale);
-    nls::init(&resolved);
-    exthost::language_packs::set_nls(&user_data, resolved);
-    perf::mark("code/didGenerateNls");
     perf::mark("code/willLoadExtensions");
     let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
@@ -541,7 +550,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let mut settings = load_settings(&extensions);
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
-    let new_window_dimensions = setting("window.newWindowDimensions").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
     // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
     let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
@@ -584,7 +592,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     };
     let file_icons = settings_file_icons(&extensions, &settings)?;
     let color_themes = theme::color_themes(&extensions)?;
-    let settings = Arc::new(Mutex::new(settings));
     let keybindings_file = profile.current.keybindings_resource.clone();
 
     // Same size as the reference capture in port/tools/ref-screenshot, so pixel diffs line up.
@@ -599,14 +606,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // windowsStateHandler.ts `doGetNewWindowState` for a window without a stored state: `window.newWindowDimensions`.
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>());
     let last_active_bounds = last_active.and_then(|handle| handle.update(cx, |_, window, _| window.window_bounds()).ok());
-    let default_bounds = match (new_window_dimensions.as_str(), last_active_bounds) {
-        ("maximized", _) => WindowBounds::Maximized(bounds),
-        ("fullscreen", _) => WindowBounds::Fullscreen(bounds),
-        ("inherit", Some(inherited)) => inherited,
-        ("offset", Some(WindowBounds::Windowed(inherited))) => WindowBounds::Windowed(windows_state::cascade(inherited, &open_windows)),
-        ("offset", Some(inherited)) => inherited,
-        _ => WindowBounds::Windowed(windows_state::cascade(bounds, &open_windows)),
-    };
+    let default_bounds = windows_state::new_window_bounds(keybindings::OS, last_active_bounds, bounds, &open_windows, |key| settings.get_value(Some(key), &Overrides::default()));
+    let settings = Arc::new(Mutex::new(settings));
     // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
     // desktop draws it under `native`).
     let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };

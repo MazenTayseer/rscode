@@ -510,27 +510,33 @@ impl Workbench {
     /// screenshot as ref-screenshot's `editor.cursorBlinking: solid` does.
     pub(super) fn input_caret_on(&self, id: InputId, since_moved: Duration) -> bool {
         let code_editor = matches!(id, InputId::SettingsSearch | InputId::ExtensionsSearch | InputId::ScmInput | InputId::DebugConsole | InputId::BreakpointWidget);
-        if code_editor {
-            if self.input_carets_hidden || self.global_editor_option(&CURSOR_BLINKING) == "solid" {
-                return true;
-            }
-        } else if self.input_carets_hidden {
-            return false;
+        if code_editor && (self.input_carets_hidden || self.global_editor_option(&CURSOR_BLINKING) == "solid") {
+            return true;
         }
-        (since_moved.as_millis() / 500) % 2 == 0
+        self.native_caret_on(since_moved)
+    }
+
+    /// Whether a native input's caret shows `since_moved` after an edit or move: a 1s blink, hidden in a screenshot.
+    pub(super) fn native_caret_on(&self, since_moved: Duration) -> bool {
+        !self.input_carets_hidden && (since_moved.as_millis() / 500) % 2 == 0
     }
 
     /// The caret blinks while the input has focus; a key restarts the blink.
     pub(super) fn blink_caret(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>) {
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
-        self.input_view_mut(id).blink = Some(cx.spawn_in(window, async move |workbench, cx| {
+        self.input_view_mut(id).blink = Some(Self::caret_blink_task(window, cx));
+    }
+
+    /// Redraws every half of a caret's blink until the task is dropped.
+    pub(super) fn caret_blink_task(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |workbench, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 if workbench.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
             }
-        }));
+        })
     }
 
     /// The text commands of the focused input element by their editor ids (`MultiCommand`s fall back to the native input).

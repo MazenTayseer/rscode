@@ -12,7 +12,8 @@ import { join } from 'node:path';
 import { displayVersion, writeFeedEntries } from '../app-files.ts';
 import { vscodeSrc } from '../vscode-src.ts';
 
-const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+// The release job repackages both architectures on one Windows runner and writes feeds after signing.
+const arch = process.env.SIGNING_ARCH ?? (process.arch === 'arm64' ? 'arm64' : 'x64');
 const targetDir = process.env.CARGO_TARGET_DIR ?? join(process.cwd(), 'native/target');
 const source = join(targetDir, `RSCode-win32-${arch}`);
 const out = process.env.OUT ?? targetDir;
@@ -30,4 +31,6 @@ writeFileSync(productPath, JSON.stringify(product, null, '\t'));
 const version = displayVersion(product);
 const rawVersion = `${product.version.split('-')[0]}.${product.release}`;
 await Bun.$`iscc -Q -DSourceDir=${source} -DOutputDir=${out} -DArch=${arch} -DVersion=${version} -DRawVersion=${rawVersion} -DNameLong=${product.nameLong} -DNameShort=${product.nameShort} -DApplicationName=${product.applicationName} -DRepoDir=${process.cwd()} -DUpstream=${vscodeSrc} port/tools/windows/code.iss`;
-await writeFeedEntries(join(out, `${product.nameShort}UserSetup-${arch}-${version}.exe`), product, 'win32', `${arch}-user`);
+if (!process.env.SIGNING_ARCH) {
+	await writeFeedEntries(join(out, `${product.nameShort}UserSetup-${arch}-${version}.exe`), product, 'win32', `${arch}-user`);
+}

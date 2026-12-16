@@ -181,3 +181,28 @@ fn a_launch_configuration_resolves_its_command_variables_through_the_shared_reso
     }
     assert!(programs.iter().any(|program| program.ends_with(": main.js")), "{programs:?}");
 }
+
+/// baseConfigurationResolverService.ts `resolveWithInteraction`/`showUserInput` errors.
+#[test]
+fn variable_errors_follow_the_display_language_pack() {
+    use super::{command_variable_error, default_input_description, input_command_error, input_missing_attribute_error, no_input_section_error, undefined_input_error, unknown_input_type_error};
+
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService": {
+            "commandVariable.noStringType": "Die Kommandovariable '{0}' kann nicht ersetzt werden, weil der Befehl kein Ergebnis vom Typ String zurückgegeben hat.",
+            "inputVariable.noInputSection": "Die Variable '{0}' muss in einem '{1}'-Abschnitt der Debug- oder Aufgabenkonfiguration definiert sein.",
+            "inputVariable.missingAttribute": "Die Eingabevariable '{0}' ist vom Typ '{1}' und muss '{2}' enthalten.",
+            "inputVariable.defaultInputValue": "(Standard)",
+            "inputVariable.command.noStringType": "Die Eingabevariable '{0}' kann nicht ersetzt werden, weil der Befehl '{1}' kein Ergebnis vom Typ String zurückgegeben hat.",
+            "inputVariable.unknownType": "Die Eingabevariable '{0}' kann nur vom Typ 'promptString', 'pickString' oder 'command' sein.",
+            "inputVariable.undefinedVariable": "Undefinierte Eingabevariable '{0}'. Entfernen oder definieren Sie '{0}', um fortzufahren.",
+        },
+    }));
+    assert_eq!(command_variable_error("test.command"), "Die Kommandovariable 'test.command' kann nicht ersetzt werden, weil der Befehl kein Ergebnis vom Typ String zurückgegeben hat.");
+    assert_eq!(no_input_section_error("name"), "Die Variable 'name' muss in einem 'inputs'-Abschnitt der Debug- oder Aufgabenkonfiguration definiert sein.");
+    assert_eq!(undefined_input_error("name"), "Undefinierte Eingabevariable 'name'. Entfernen oder definieren Sie 'name', um fortzufahren.");
+    assert_eq!(input_missing_attribute_error("name", "pickString", "options"), "Die Eingabevariable 'name' ist vom Typ 'pickString' und muss 'options' enthalten.");
+    assert_eq!(input_command_error("name", "test.command"), "Die Eingabevariable 'name' kann nicht ersetzt werden, weil der Befehl 'test.command' kein Ergebnis vom Typ String zurückgegeben hat.");
+    assert_eq!(unknown_input_type_error("name"), "Die Eingabevariable 'name' kann nur vom Typ 'promptString', 'pickString' oder 'command' sein.");
+    assert_eq!(default_input_description(), "(Standard)");
+}

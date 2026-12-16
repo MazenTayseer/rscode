@@ -7,6 +7,7 @@ import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { inertPackages, packageDirs, portBuiltins, shippedBuiltins, treeSitterLanguages } from './shipped-files.ts';
+import { copyTsrs } from './tsrs/package.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
 const root = join(import.meta.dir, '../..');
@@ -129,7 +130,10 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	for (const patch of new Bun.Glob('port/patches/extensions-*.patch').scanSync(root)) {
 		await Bun.$`patch -s -p1 -d ${app} -i ${join(root, patch)}`;
 	}
-	// typescript-language-features runs the TypeScript the build puts in extensions/node_modules (typescript.tsdk default).
+	// Share the JSON extension's LSP client. The original TS SDK stays available for tsserver plugins.
+	const tsExtension = join(app, 'extensions/typescript-language-features');
+	install(join(extensionsDir, 'json-language-features'), ['vscode-languageclient'], tsExtension);
+	const tsrs = await copyTsrs(tsExtension, platform, arch);
 	install(extensionsDir, ['typescript'], join(app, 'extensions'));
 	// The extension host bundle keeps its packages external; codicons and ripgrep are read by the workbench and search,
 	// vscode-languagedetection by the language detection worker.
@@ -139,6 +143,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	// node_modules; upstream's notices come from its build, so their licenses are appended to the shipped copy.
 	const guessPackages = ['jschardet', '@vscode/iconv-lite-umd'];
 	let notices = readFileSync(join(vscodeSrc, 'ThirdPartyNotices.txt'), 'utf8');
+	notices += packageNotice('tsrs', tsrs);
 	for (const [name, path] of install(vscodeSrc, guessPackages, app)) {
 		notices += packageNotice(name, path);
 	}

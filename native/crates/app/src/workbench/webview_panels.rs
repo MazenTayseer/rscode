@@ -108,6 +108,11 @@ pub(super) struct WebviewPanel {
     unavailable: bool,
 }
 
+/// mainThreadWebviewPanels.ts `webviewPanel.extensionUnavailable`.
+fn unavailable_webview_message(extension: &str) -> String {
+    crate::nls::localize_args("vs/workbench/api/browser/mainThreadWebviewPanels#webviewPanel.extensionUnavailable", "This view can't be restored because the extension that created it ('{0}') is not installed or enabled.", &[extension])
+}
+
 impl Workbench {
     pub(crate) fn handle_webview_request(&mut self, method: &str, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let arg = |index: usize| args.get(index).cloned().unwrap_or(Value::Null);
@@ -183,7 +188,10 @@ impl Workbench {
     /// `$createWebviewPanel`: the panel opens pinned in the group of its view column and, unless `preserveFocus`,
     /// takes the focus.
     fn create_webview_panel(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) {
-        let (extension, handle, view_type, init, show) = (&args[0], args[1].as_str().unwrap_or_default(), args[2].as_str().unwrap_or_default(), &args[3], &args[4]);
+        // A short call from an extension reaches upstream as undefined per field, not a crash, so read tolerantly (#816).
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let (extension, handle, view_type, init, show) = (at(0), at(1).as_str().unwrap_or_default(), at(2).as_str().unwrap_or_default(), at(3), at(4));
         // mainThreadWebviewPanels.ts opens the panel with `providedViewType: viewType`, the `providerId` of its resource:
         // an `editor/title` command gets that resource, and Claude Code opens another chat tab only when its path names
         // the view type (`claudeVSCodePanel`), refocusing the open one otherwise.
@@ -381,7 +389,7 @@ impl Workbench {
         // mainThreadWebviewPanels.ts (1.151.0, #352573): once the installed extensions are registered, a restored
         // panel whose view type has no reviver and whose extension does not run fails instead of waiting forever.
         if let Some(extension) = self.unavailable_webview_extension(&self.webview_panels.panels[index]) {
-            let message = format!("This view can't be restored because the extension that created it ('{extension}') is not installed or enabled.");
+            let message = unavailable_webview_message(&extension);
             let panel = &mut self.webview_panels.panels[index];
             panel.revive = false;
             panel.unavailable = true;
@@ -1492,5 +1500,19 @@ mod tests {
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
         cx.run_until_parked();
         assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
+    }
+
+    /// mainThreadWebviewPanels.ts `webviewPanel.extensionUnavailable`.
+    #[test]
+    fn unavailable_webview_message_follows_the_display_language_pack() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/api/browser/mainThreadWebviewPanels": {
+                "webviewPanel.extensionUnavailable": "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('{0}'), nicht installiert oder aktiviert ist.",
+            },
+        }));
+        assert_eq!(
+            unavailable_webview_message("pub.ext"),
+            "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('pub.ext'), nicht installiert oder aktiviert ist."
+        );
     }
 }

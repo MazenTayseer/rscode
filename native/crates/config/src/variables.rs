@@ -372,10 +372,28 @@ pub fn js_string(value: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Null => "null".into(),
         Value::Bool(value) => value.to_string(),
-        Value::Number(number) => number.to_string(),
+        Value::Number(number) => js_number(number.as_f64().expect("JSON numbers are finite")),
         Value::Array(items) => items.iter().map(|item| if item.is_null() { String::new() } else { js_string(item) }).collect::<Vec<_>>().join(","),
         Value::Object(_) => "[object Object]".into(),
     }
+}
+
+/// JavaScript's `String(number)`, which `${config:...}` goes through upstream: `2.0` is `2`, `-0` is `0`, and numbers from 1e21 and below 1e-6 use exponent notation.
+pub fn js_number(number: f64) -> String {
+    if number.is_infinite() {
+        return if number < 0. { "-Infinity".into() } else { "Infinity".into() };
+    }
+    if number == 0. {
+        return "0".into();
+    }
+    if number.abs() >= 1e21 || number.abs() < 1e-6 {
+        let formatted = format!("{number:e}");
+        return match formatted.split_once('e') {
+            Some((mantissa, exponent)) if !exponent.starts_with('-') => format!("{mantissa}e+{exponent}"),
+            _ => formatted,
+        };
+    }
+    number.to_string()
 }
 
 /// base/common/path.ts is `win32` on Windows, which also splits at `\`.

@@ -1,6 +1,7 @@
 //! workbench/services/log/common/defaultLogLevels.ts: the default log levels, argv.json `log-level` entries of the
 //! form `<level>` or `<extension id>=<level>`. main.ts turns them into `--log` arguments at startup.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use config::json::{self, ParseOptions, Segment};
@@ -27,6 +28,33 @@ impl DefaultLogLevels {
 /// environmentService.argvResource: `<home>/<product dataFolderName>/argv.json`.
 pub fn argv_file(home: &Path) -> PathBuf {
     home.join(".rscode/argv.json")
+}
+
+/// mainImpl.ts `createDefaultArgvConfigSync`, when the file is missing; an existing one is left as it is. The example
+/// is an argument the port reads, upstream's `disable-hardware-acceleration` is not.
+pub fn create_default_argv(file: &Path) -> std::io::Result<()> {
+    let name = crate::product::name_short();
+    let content = format!(
+        "// This configuration file allows you to pass permanent command line arguments to {name}.\n\
+         // Only a subset of arguments is currently supported to reduce the likelihood of breaking\n\
+         // the installation.\n\
+         //\n\
+         // PLEASE DO NOT CHANGE WITHOUT UNDERSTANDING THE IMPACT\n\
+         //\n\
+         // NOTE: Changing this file requires a restart of {name}.\n\
+         {{\n\
+         \t// Enable proposed APIs for an extension, by its id.\n\
+         \t// \"enable-proposed-api\": [\"publisher.extension\"]\n\
+         }}"
+    );
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(file) {
+        Ok(mut created) => created.write_all(content.as_bytes()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// log.ts `parseLogLevel`.

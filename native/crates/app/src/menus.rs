@@ -27,6 +27,8 @@ pub enum MenuId {
     MenubarSelectionMenu,
     MenubarViewMenu,
     MenubarGoMenu,
+    MenubarDebugMenu,
+    MenubarNewBreakpointMenu,
     /// `MenuId.MenubarTerminalMenu`: the Terminal menu, terminalMenus.ts and task.contribution.ts.
     MenubarTerminalMenu,
     MenubarLayoutMenu,
@@ -284,9 +286,32 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarSelectionMenu), "", "&&Selection", "", 3., None, None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarViewMenu), "", "&&View", "", 4., None, None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarGoMenu), "", "&&Go", "", 5., None, None),
+    (MenuId::MenubarMainMenu, Some(MenuId::MenubarDebugMenu), "", "&&Run", "", 6., Some("!isSessionsWindow"), None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarTerminalMenu), "", "&&Terminal", "", 7., None, None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarHelpMenu), "", "&&Help", "", 8., None, None),
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarPreferencesMenu), "", "&&Preferences", "", 9., Some("isMacNative"), None),
+    // debug.contribution.ts, debugViewlet.ts, debugEditorActions.ts and breakpointsView.ts: supported Run commands.
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.start", "&&Start Debugging", "1_debug", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.run", "Run &&Without Debugging", "1_debug", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.stop", "&&Stop Debugging", "1_debug", 3., Some("debuggersAvailable"), Some("inDebugMode")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.restart", "&&Restart Debugging", "1_debug", 4., Some("debuggersAvailable"), Some("inDebugMode")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.configure", "Open &&Configurations", "2_configuration", 1., Some("debuggersAvailable"), Some("debugUx != 'simple'")),
+    (MenuId::MenubarDebugMenu, None, "debug.addConfiguration", "A&&dd Configuration...", "2_configuration", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.stepOver", "Step &&Over", "3_step", 1., Some("debuggersAvailable"), Some("debugState == 'stopped'")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.stepInto", "Step &&Into", "3_step", 2., Some("debuggersAvailable"), Some("debugState == 'stopped'")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.stepOut", "Step O&&ut", "3_step", 3., Some("debuggersAvailable"), Some("debugState == 'stopped' && threadHasMultipleStackFrames")),
+    (MenuId::MenubarDebugMenu, None, "workbench.action.debug.continue", "&&Continue", "3_step", 4., Some("debuggersAvailable"), Some("debugState == 'stopped'")),
+    (MenuId::MenubarDebugMenu, None, "editor.debug.action.toggleBreakpoint", "Toggle &&Breakpoint", "4_new_breakpoint", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, Some(MenuId::MenubarNewBreakpointMenu), "", "&&New Breakpoint", "4_new_breakpoint", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "editor.debug.action.conditionalBreakpoint", "&&Conditional Breakpoint...", "1_breakpoints", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "editor.debug.action.editBreakpoint", "&&Edit Breakpoint", "1_breakpoints", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "editor.debug.action.toggleInlineBreakpoint", "Inline Breakp&&oint", "1_breakpoints", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "workbench.debug.viewlet.action.addFunctionBreakpointAction", "&&Function Breakpoint...", "1_breakpoints", 3., Some("debuggersAvailable"), None),
+    (MenuId::MenubarNewBreakpointMenu, None, "editor.debug.action.addLogPoint", "&&Logpoint...", "1_breakpoints", 4., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.debug.viewlet.action.enableAllBreakpoints", "&&Enable All Breakpoints", "5_breakpoints", 1., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.debug.viewlet.action.disableAllBreakpoints", "Disable A&&ll Breakpoints", "5_breakpoints", 2., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "workbench.debug.viewlet.action.removeAllBreakpoints", "Remove &&All Breakpoints", "5_breakpoints", 3., Some("debuggersAvailable"), None),
+    (MenuId::MenubarDebugMenu, None, "debug.installAdditionalDebuggers", "&&Install Additional Debuggers...", "z_install", 1., None, None),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.terminal.new", "&&New Terminal", "1_create", 1., None, None),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.terminal.split", "&&Split Terminal", "1_create", 2., Some("terminalProcessSupported"), Some("terminalIsOpen")),
     (MenuId::MenubarTerminalMenu, None, "workbench.action.terminal.newInNewWindow", "New Terminal &&Window", "1_create", 2., Some("terminalProcessSupported"), Some("terminalIsOpen")),
@@ -1180,7 +1205,8 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
         }
         let scope = format!("{:?}", item.menu);
         let translate = |title: &mut String| {
-            // Short titles and stable-only entries absent from the OSS reference's menu dump.
+            // Short titles and stable-only entries absent from the OSS reference's menu dump, and the menus it has
+            // no scope for (NamedLayoutsMenu, CommentGlyphContext).
             let value = match (item.menu, title.as_str()) {
                 (MenuId::MenubarAppearanceMenu, "&&Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar mnemonic"), title),
                 (MenuId::MenubarAppearanceMenu, "&&Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#miCloseSecondarySideBar"), title),
@@ -1192,6 +1218,17 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
                 (MenuId::GlobalActivity, "Show Update Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update#showUpdateReleaseNotes"), title),
                 (MenuId::MenubarHelpMenu, "Show &&Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#mshowReleaseNotes"), title),
                 (MenuId::ExtensionContext, "Auto Update (Publisher)") => crate::nls::localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#toggleAutoUpdatesForPublisherLabel"), title),
+                (MenuId::NamedLayoutsMenu, "Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar"), title),
+                (MenuId::NamedLayoutsMenu, "Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#secondarySideBar"), title),
+                (MenuId::NamedLayoutsMenu, "Panel") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#panel"), title),
+                (MenuId::NamedLayoutsMenu, "Layout Density") => crate::nls::localize_key(Some("vs/workbench/contrib/modernUI/browser/modernUI.contribution#layoutDensity"), title),
+                (MenuId::NamedLayoutsMenu, "New Layout...") => crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#newLayout"), title),
+                (MenuId::NamedLayoutsMenu, "Rename Layout...") => crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#renameLayout"), title),
+                (MenuId::NamedLayoutsMenu, "Customize Layout...") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#customizeLayout"), title),
+                (MenuId::NamedLayoutsMenu, "Delete Layout...") => crate::nls::localize_key(Some("vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#deleteLayout"), title),
+                (MenuId::CommentGlyphContext, "Collapse All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.collapseAll"), title),
+                (MenuId::CommentGlyphContext, "Expand All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.expandAll"), title),
+                (MenuId::CommentGlyphContext, "Toggle Editor Commenting") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.toggleCommenting"), title),
                 _ => crate::nls::localize_in(&scope, title),
             };
             if value != title.as_str() {

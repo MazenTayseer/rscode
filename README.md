@@ -1,15 +1,9 @@
-<p align="center">
-  <img src="port/assets/icon.png" alt="" width="128" height="128">
-</p>
-
-<h1 align="center">RSCode</h1>
+<h1 align="center">
+  <img src="port/assets/readme-banner.png" alt="RSCode — Visual Studio Code, rebuilt in Rust" width="100%">
+</h1>
 
 <p align="center">
-  Visual Studio Code, rebuilt in Rust
-</p>
-
-<p align="center">
-  <a href="https://github.com/rokartur/rscode/releases/latest"><b>Download</b></a>
+  <a href="#download"><b>Download</b></a>
   &nbsp;·&nbsp;
   <a href="#benchmark">Benchmark</a>
   &nbsp;·&nbsp;
@@ -20,20 +14,15 @@
   <a href="#build">Build</a>
 </p>
 
-![RSCode with the VS Code source open, dark theme](port/assets/screenshot.png)
-
-VS Code 1.151.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
-
-Extensions come from Open VSX, and more VS Code galleries can be added as stores.
-
-Builds for macOS, Linux and Windows.
-
-> [!WARNING]
-> Download RSCode only from the [official releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). `rscode.dev` and `rscode.org` are not affiliated with this project in any way: do not download or run any files from those domains.
+<p align="center">
+  Use your VS Code settings, shortcuts and extensions on macOS, Linux and Windows.
+</p>
 
 ## Benchmark
 
 [Compare RSCode with VS Code and Zed in the latest release notes](https://github.com/rokartur/rscode/releases/latest).
+
+![RSCode editing its own Rust source in the Dark Modern theme](port/assets/readme-editor.png)
 
 ## Coverage
 
@@ -109,50 +98,114 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 ## Translation
 
 <!-- translation:start -->
-![RSCode checks the language pack at 7124 of 7693 detected UI sites.](port/assets/translation.svg)
+![RSCode checks the language pack at 7162 of 7697 detected UI sites.](port/assets/translation.svg)
 
-A command in the palette and the same command in a menu count separately. Of 5588 distinct English messages, 5349 have at least one lookup. A pack entry can keep the English wording.
+A command in the palette and the same command in a menu count separately. Of 5592 distinct English messages, 5379 have at least one lookup. A pack entry can keep the English wording.
 
 <details><summary>Language packs and counting method</summary>
 
-The [offline inventory](port/tools/readme-translation.ts) compares the core UI with VS Code 1.151.0. It skips extension text and parts marked removed or inapplicable. It flags 569 possible missing lookups and excludes 2173 unmatched strings pending review. Run `bun port/tools/readme-translation.ts --inventory` to see each use.
+The [offline inventory](port/tools/readme-translation.ts) compares the core UI with VS Code 1.150.0. It skips extension text and parts marked removed or inapplicable. It flags 535 possible missing lookups and excludes 2171 unmatched strings pending review. Run `bun port/tools/readme-translation.ts --inventory` to see each use.
 
-- 中文(繁體) (`zh-tw`, v1.148.0) · 7040 of 7124 sites
-- 中文(简体) (`zh-cn`, v1.148.0) · 7040 of 7124 sites
-- 日本語 (`ja`, v1.148.0) · 7040 of 7124 sites
-- 한국어 (`ko`, v1.148.0) · 7040 of 7124 sites
-- Deutsch (`de`, v1.148.0) · 7040 of 7124 sites
-- français (`fr`, v1.148.0) · 7040 of 7124 sites
-- español (`es`, v1.148.0) · 7040 of 7124 sites
-- русский (`ru`, v1.148.0) · 7040 of 7124 sites
-- italiano (`it`, v1.148.0) · 7040 of 7124 sites
-- português (Brasil) (`pt-br`, v1.148.0) · 7040 of 7124 sites
-- Türkçe (`tr`, v1.148.0) · 7040 of 7124 sites
-- čeština (`cs`, v1.148.0) · 7040 of 7124 sites
-- polski (`pl`, v1.148.0) · 7040 of 7124 sites
-- norsk bokmål (`nb`, v1.0.0) · 7124 of 7124 sites
-- Tiếng Việt (`vi`, v1.0.0) · 7124 of 7124 sites
+- 中文(繁體) (`zh-tw`, v1.148.0) · 7069 of 7162 sites
+- 中文(简体) (`zh-cn`, v1.148.0) · 7069 of 7162 sites
+- 日本語 (`ja`, v1.148.0) · 7069 of 7162 sites
+- 한국어 (`ko`, v1.148.0) · 7069 of 7162 sites
+- Deutsch (`de`, v1.148.0) · 7069 of 7162 sites
+- français (`fr`, v1.148.0) · 7069 of 7162 sites
+- español (`es`, v1.148.0) · 7069 of 7162 sites
+- русский (`ru`, v1.148.0) · 7069 of 7162 sites
+- italiano (`it`, v1.148.0) · 7069 of 7162 sites
+- português (Brasil) (`pt-br`, v1.148.0) · 7069 of 7162 sites
+- Türkçe (`tr`, v1.148.0) · 7069 of 7162 sites
+- čeština (`cs`, v1.148.0) · 7069 of 7162 sites
+- polski (`pl`, v1.148.0) · 7069 of 7162 sites
+- norsk bokmål (`nb`, v1.0.0) · 7162 of 7162 sites
+- Tiếng Việt (`vi`, v1.0.0) · 7162 of 7162 sites
 
 </details>
 <!-- translation:end -->
 
 ## Cost
 
-AI agents made 145,096 model calls across 1,997 sessions from November 23 to December 11, 2026. The [estimated cost by model](port/results/cost.md) totals **$10,434** at OpenRouter list prices.
+Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls across 2,027 sessions from November 23 to December 16, 2026. The [estimated cost by tool and model](port/results/cost.md) totals **$10,726** at OpenRouter list prices.
 
-![Reading 17.4 billion cached tokens cost $3,452. At the full input price the same tokens would cost $70,000.](port/assets/cost.svg)
+![Reading 18.1 billion cached tokens cost $3,653. At the full input price the same tokens would cost $74,018.](port/assets/cost.svg)
 
 ## Download
 
-[Releases](https://github.com/rokartur/rscode/releases):
+**[Download the latest release](https://github.com/rokartur/rscode/releases/latest)** · [All releases and Insiders](https://github.com/rokartur/rscode/releases)
 
-- macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself. Or install with [Homebrew](https://brew.sh): `brew install --cask rscode`.
-- Linux: `linux-x64` and `linux-arm64` Debian packages (`.deb`), RPM packages (`.rpm`), archives (`.tar.gz`) and AppImages (`.AppImage`), glibc 2.39 or newer: Ubuntu 24.04, Debian 13. The `.deb` and the `.rpm` install what they need and put `rscode` on PATH (`sudo apt install ./RSCode-<version>-linux-x64.deb`, `sudo dnf install ./RSCode-<version>-linux-x64.rpm`); the archive and the AppImage need WebKitGTK 4.1, GTK 3 and OpenSSL 3 installed (Ubuntu, Debian: `sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libssl3t64`; Fedora: `sudo dnf install webkit2gtk4.1 gtk3 'libssl.so.3()(64bit)'`). A preview: webviews in X11 sessions only (WebKitGTK 4.1), no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
-- Windows: `win32-x64` and `win32-arm64` user setups (`RSCodeUserSetup-<arch>-<version>.exe`) and zips. Unsigned, so SmartScreen warns on the first run. The user setup adds `rscode` to PATH and updates itself; the zip links to the download.
-- Flatpak and Snap previews are available as build targets in the [Linux workflow](.github/workflows/linux.yml). See [local installation and permissions](docs/packaging.md#flatpak-and-snap-previews). Store publication is pending.
-- Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/rscode`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
+> [!WARNING]
+> Only download RSCode from [GitHub Releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). Avoid `rscode.dev` and `rscode.org`. Neither domain is affiliated with this project.
+
+### Install from the terminal
+
+**macOS · [Homebrew](https://formulae.brew.sh/cask/rscode)**
+
+```sh
+brew install --cask rscode
+```
+
+**Windows · [Scoop](https://scoop.sh/)**
+
+```powershell
+scoop bucket add extras
+scoop install extras/rscode
+```
+
+**Linux · Run with [Nix](flake.nix)**
+
+```sh
+nix run github:rokartur/rscode
+```
+
+<details>
+<summary><b>Linux</b> · Debian, Ubuntu, Fedora and other packages</summary>
+
+Download the package for your architecture. In the download directory, run the matching command with your filename in place of the x64 example. Both installers resolve dependencies and add `rscode` to your PATH.
+
+**Debian 13 / Ubuntu 24.04 or newer**
+
+```sh
+sudo apt install ./RSCode-1.151.0.1-linux-x64.deb
+```
+
+**Fedora**
+
+```sh
+sudo dnf install ./RSCode-1.151.0.1-linux-x64.rpm
+```
+
+For AppImage and `.tar.gz`, install WebKitGTK 4.1, GTK 3 and OpenSSL 3 first.
+
+```sh
+# Debian / Ubuntu
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libssl3t64
+```
+
+```sh
+# Fedora
+sudo dnf install webkit2gtk4.1 gtk3 'libssl.so.3()(64bit)'
+```
+
+Linux webviews require X11. The preview has no built-in updater. See [Flatpak and Snap installation](docs/packaging.md#flatpak-and-snap-previews) or use `packages.<system>.default` from the [flake](flake.nix) with NixOS or Home Manager.
+
+</details>
+
+<details>
+<summary><b>Windows and macOS</b> · Updates and signature checks</summary>
+
+The macOS app and Windows User Setup update automatically. User Setup also adds `rscode` to your PATH. The portable Windows ZIP links to the latest download.
+
+The Windows release workflow signs the installer and `rscode.exe` in both packages. Earlier builds are unsigned. SmartScreen may warn about a new release. [Verify a Windows download](SECURITY.md#verify-a-windows-download).
+
+</details>
 
 ## Build
+
+RSCode implements the VS Code 1.151.0 workbench, editor and services in Rust with [GPUI](https://www.gpui.rs). Extensions run unchanged in VS Code’s extension host on Bun. The default gallery is Open VSX, and you can add other galleries as stores.
+
+This repository contains the port. The build reads the original VS Code source from a separate checkout.
 
 Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0, [Bun](https://bun.sh) 1.4.5, Node.js 24 and [Zig](https://ziglang.org) 0.17 (it builds the terminal's libghostty-vt):
 

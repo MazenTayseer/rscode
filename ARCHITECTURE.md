@@ -174,7 +174,7 @@ All user data is under `~/.rscode` (`--user-data-dir` changes it), in upstream's
 
 The tools in `port/tools` each start with a header that states their use. The main groups:
 
-- Where things run. `port/tools/studio` mirrors the checkout to the build machine (the Studio) and runs a command there. `port/tools/linux-build` runs it in a Linux container, `port/tools/windows-build` with the Windows cross toolchain. `port/tools/gui-lane` gives a GUI tool its own desktop. Builds and tests do not run on a laptop.
+- Where things run. `port/tools/studio` mirrors the checkout to the build machine (the Studio) and runs a command there. `port/tools/linux-build` runs it in a Linux container, `port/tools/windows-build` with the Windows cross toolchain. If the Studio is unavailable, you can [build and run non-GUI tests locally](docs/testing.md). GUI tools run on the Studio, where `port/tools/gui-lane` gives each one its own desktop.
 - Comparison with VS Code. `port/tools/pixel-check` compares a still window with the reference. `port/tools/ui-pair` drives both apps through the same steps and saves both screenshots. `port/tools/ref-dom`, `port/tools/ref-hover` and their siblings read sizes and styles from the reference.
 - Extension API. `port/tools/api-tests` runs upstream's `vscode-api-tests` against the port. `port/tools/extension-tests` runs the tests of a built-in extension.
 - Performance. `port/tools/bench` measures startup, memory, idle CPU and quit of whole apps from outside.

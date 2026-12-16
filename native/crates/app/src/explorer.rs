@@ -62,10 +62,8 @@ pub struct FileTree {
     provider_children: RefCell<HashMap<PathBuf, Option<Result<Vec<Child>, String>>>>,
     /// The folders `provider_children` misses, for the workbench to read (`take_provider_reads`).
     provider_reads: RefCell<Vec<(PathBuf, files::Resource)>>,
-    /// The rows as the tree last listed them, and the focused row in them, for readers that run several times a frame
-    /// (`Workbench::key_context`), as listService.ts keeps the tree's keys from its model and not from the disk. Kept
-    /// until the tree's state changes (`invalidate_rows`) or the Explorer draws, which lists them again (`list_rows`).
-    shown_rows: RefCell<Option<Rc<[Row]>>>,
+    /// The last drawn scroll offset and rows, also used by `focused_row` for `Workbench::key_context`.
+    shown_rows: RefCell<Option<(f32, Rc<[Row]>)>>,
     focused_row: RefCell<Option<(PathBuf, Option<FocusedRow>)>>,
 }
 
@@ -676,10 +674,17 @@ impl FileTree {
         self.filter.as_ref().is_some_and(|filter| !filter.marked.contains(path))
     }
 
-    /// `rows`, kept for `focused_row`: the Explorer's draw lists them with this.
-    pub fn list_rows(&self) -> Rc<[Row]> {
+    /// Reuse the last listing when the viewport scrolls. A stationary redraw still checks the disk for changes the
+    /// watcher missed or excluded, and `invalidate_rows` makes even a scrolling redraw list the rows again.
+    pub fn list_rows(&self, scroll_offset: f32) -> Rc<[Row]> {
+        if let Some((previous_offset, rows)) = self.shown_rows.borrow_mut().as_mut()
+            && *previous_offset != scroll_offset
+        {
+            *previous_offset = scroll_offset;
+            return rows.clone();
+        }
         let rows: Rc<[Row]> = self.rows().into();
-        *self.shown_rows.borrow_mut() = Some(rows.clone());
+        *self.shown_rows.borrow_mut() = Some((scroll_offset, rows.clone()));
         self.focused_row.borrow_mut().take();
         rows
     }
@@ -701,7 +706,7 @@ impl FileTree {
         {
             return row.clone();
         }
-        let shown = self.shown_rows.borrow().clone();
+        let shown = self.shown_rows.borrow().as_ref().map(|(_, rows)| rows.clone());
         let rows = shown.unwrap_or_else(|| self.rows_to(focused).into());
         let row = rows.iter().position(|row| row.path == *focused).map(|index| FocusedRow { row: rows[index].clone(), has_child: rows.get(index + 1).is_some_and(|child| child.depth > rows[index].depth) });
         *self.focused_row.borrow_mut() = Some((focused.clone(), row.clone()));
@@ -1194,6 +1199,32 @@ mod tests {
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)], "the mtime did not change, so the folder was not read");
         set_mtime(5);
         assert_eq!(names(&tree), [("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scrolled_explorer_rows_refresh_after_disk_changes() {
+        let root = std::env::temp_dir().join(format!("explorer-scroll-rows-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        let tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
+        let names = |offset| tree.list_rows(offset).iter().map(|row| row.name.clone()).collect::<Vec<_>>();
+        let disk_reads = || DISK_READS.with(std::cell::Cell::get);
+
+        assert_eq!(names(0.), ["a.txt"]);
+        let reads = disk_reads();
+        assert_eq!(names(-22.), ["a.txt"]);
+        assert_eq!(disk_reads(), reads);
+
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        assert_eq!(names(-22.), ["b.txt"]);
+
+        assert_eq!(names(-44.), ["b.txt"]);
+        std::fs::remove_file(root.join("b.txt")).unwrap();
+        std::fs::write(root.join("c.txt"), "").unwrap();
+        tree.invalidate_rows();
+        assert_eq!(names(-66.), ["c.txt"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

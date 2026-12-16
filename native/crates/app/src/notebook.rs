@@ -515,10 +515,10 @@ impl NotebookModel {
             }
             edit::OUTPUT_ITEMS => {
                 let index = cell_index(self)?;
-                let output_id = edit["outputId"].as_str().unwrap_or_default();
+                let Some(output_id) = edit["outputId"].as_str() else { return Ok(false) };
+                let Some(output) = self.cells[index].outputs.iter_mut().find(|output| output.id == output_id) else { return Ok(false) };
                 let items: Vec<OutputItem> = serde_json::from_value(edit["items"].clone()).map_err(|error| error.to_string())?;
                 let append = edit["append"] == true;
-                let output = self.cells[index].outputs.iter_mut().find(|output| output.id == output_id).expect("found by its id");
                 match append {
                     true => output.items.extend(items.iter().cloned()),
                     false => output.items = items.clone(),

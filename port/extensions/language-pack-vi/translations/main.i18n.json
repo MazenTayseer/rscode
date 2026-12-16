@@ -1339,6 +1339,17 @@
 			"openWorkspace": "&&Mở",
 			"openWorkspaceTitle": "Mở không gian làm việc từ tệp"
 		},
+		"vs/platform/environment/node/argv": {
+			"deprecated.useInstead": "Thay vào đó hãy dùng {0}."
+		},
+		"vs/platform/environment/node/argvHelper": {
+			"deprecatedArgument": "Tùy chọn '{0}' đã lỗi thời: {1}",
+			"emptyValue": "Tùy chọn '{0}' yêu cầu giá trị không rỗng. Bỏ qua tùy chọn.",
+			"gotoValidation": "Các đối số trong chế độ `--goto` phải theo định dạng `FILE(:LINE(:CHARACTER))`.",
+			"multipleValues": "Tùy chọn '{0}' được định nghĩa nhiều hơn một lần. Đang dùng giá trị '{1}'.",
+			"unknownOption": "Cảnh báo: '{0}' không nằm trong danh sách tùy chọn đã biết nhưng vẫn được chuyển tới Electron/Chromium.",
+			"unknownSubCommandOption": "Cảnh báo: '{0}' không nằm trong danh sách tùy chọn đã biết cho lệnh con '{1}'"
+		},
 		"vs/platform/extensionManagement/common/abstractExtensionManagementService": {
 			"incompatible platform": "Tiện ích mở rộng '{0}' không có trên {1} cho nền tảng {2}.",
 			"notFoundCompatibleDependency": "Không thể cài đặt tiện ích mở rộng '{0}' vì tiện ích này không tương thích với phiên bản {1} hiện tại (phiên bản {2}).",
@@ -1657,6 +1668,9 @@
 			"openerFailedMessage": "Không thể mở URI bằng '{0}': {1}",
 			"openerFailedUseDefault": "Mở bằng trình mở mặc định"
 		},
+		"vs/workbench/api/browser/mainThreadWebviewPanels": {
+			"webviewPanel.extensionUnavailable": "Không thể khôi phục chế độ xem này vì tiện ích đã tạo ra nó ('{0}') chưa được cài đặt hoặc chưa bật."
+		},
 		"vs/workbench/api/browser/mainThreadWebviews": {
 			"errorMessage": "Đã xảy ra lỗi khi tải khung nhìn: {0}"
 		},
@@ -1674,7 +1688,17 @@
 			"view id": "ID",
 			"view name title": "Tên",
 			"views": "Chế độ xem",
-			"viewsContainers": "Vùng chứa chế độ xem"
+			"viewsContainers": "Vùng chứa chế độ xem",
+			"ViewContainerDoesnotExist": "Vùng chứa chế độ xem '{0}' không tồn tại và mọi chế độ xem đăng ký vào đó sẽ được thêm vào 'Explorer'.",
+			"ViewContainerRequiresProposedAPI": "Vùng chứa chế độ xem '{0}' yêu cầu thêm 'enabledApiProposals: [\"contribViewsRemote\"]' vào 'Remote'.",
+			"RequiresChatSessionsProposedAPI": "Vùng chứa chế độ xem '{0}' yêu cầu 'enabledApiProposals: [\"chatSessionsProvider\"]'.",
+			"duplicateView1": "Không thể đăng ký nhiều chế độ xem có cùng id `{0}`",
+			"duplicateView2": "Một chế độ xem có id `{0}` đã được đăng ký.",
+			"optenum": "thuộc tính `{0}` có thể bỏ qua hoặc phải là một trong {1}",
+			"optstring": "thuộc tính `{0}` có thể bỏ qua hoặc phải thuộc loại `string`",
+			"requirearray": "các chế độ xem phải là một mảng",
+			"requirestring": "thuộc tính `{0}` là bắt buộc và phải thuộc loại `string`",
+			"unknownViewType": "Loại chế độ xem không xác định `{0}`."
 		},
 		"vs/workbench/api/common/configurationExtensionPoint": {
 			"default": "Mặc định",
@@ -2569,6 +2593,9 @@
 		"vs/workbench/browser/parts/titlebar/windowTitle": {
 			"commandCenterLabel.search": "Tìm kiếm",
 			"devExtensionWindowTitlePrefix": "[Máy chủ phát triển tiện ích mở rộng]"
+		},
+		"vs/workbench/browser/parts/views/treeView": {
+			"no-dataprovider": "Chưa có nhà cung cấp dữ liệu nào đăng ký để cung cấp dữ liệu chế độ xem."
 		},
 		"vs/workbench/browser/window": {
 			"closeWindowButtonLabel": "&&Đóng cửa sổ",
@@ -5721,6 +5748,8 @@
 			"unknown configuration setting": "Cài đặt cấu hình không xác định",
 			"unsupportLanguageOverrideSetting": "Không thể áp dụng cài đặt này vì cài đặt chưa được đăng ký để ghi đè theo ngôn ngữ.",
 			"unsupportedApplicationSetting": "Cài đặt này áp dụng cho toàn bộ ứng dụng và chỉ có thể được đặt trong tệp cài đặt của hồ sơ mặc định.",
+			"unsupportedLayoutLanguageOverrideSetting": "Cài đặt này không thể áp dụng vì bố cục không thể định nghĩa các giá trị dành riêng cho ngôn ngữ.",
+			"unsupportedLayoutSetting": "Cài đặt này không thể áp dụng vì bố cục không thể định nghĩa nó.",
 			"unsupportedMachineSetting": "Chỉ có thể áp dụng cài đặt này trong phần cài đặt người dùng của cửa sổ cục bộ hoặc phần cài đặt từ xa của cửa sổ từ xa.",
 			"unsupportedPolicySetting": "Không thể áp dụng cài đặt này vì chính sách hệ thống đã quy định giá trị của nó.",
 			"unsupportedWindowSetting": "Không thể áp dụng cài đặt này trong không gian làm việc này. Cài đặt sẽ có hiệu lực khi bạn mở trực tiếp thư mục chứa nó trong không gian làm việc.",
@@ -8071,6 +8100,15 @@
 		},
 		"vs/workbench/services/configuration/browser/configurationService": {
 			"setting description": "Chọn các cài đặt áp dụng cho mọi hồ sơ."
+		},
+		"vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService": {
+			"commandVariable.noStringType": "Không thể thay biến lệnh '{0}' vì lệnh không trả về kết quả thuộc loại chuỗi.",
+			"inputVariable.command.noStringType": "Không thể thay biến đầu vào '{0}' vì lệnh '{1}' không trả về kết quả thuộc loại chuỗi.",
+			"inputVariable.defaultInputValue": "(Mặc định)",
+			"inputVariable.missingAttribute": "Biến đầu vào '{0}' thuộc loại '{1}' và phải bao gồm '{2}'.",
+			"inputVariable.noInputSection": "Biến '{0}' phải được định nghĩa trong mục '{1}' của cấu hình gỡ lỗi hoặc tác vụ.",
+			"inputVariable.undefinedVariable": "Đã gặp biến đầu vào chưa được định nghĩa '{0}'. Hãy loại bỏ hoặc định nghĩa '{0}' để tiếp tục.",
+			"inputVariable.unknownType": "Biến đầu vào '{0}' chỉ có thể thuộc loại 'promptString', 'pickString' hoặc 'command'."
 		},
 		"vs/workbench/services/configurationResolver/common/variableResolver": {
 			"canNotFindFolder": "Không thể phân giải biến {0}. Không có thư mục '{1}'.",

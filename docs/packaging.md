@@ -34,6 +34,8 @@ A package is two layers. The inner one is the app folder, which `port/tools/app-
 
 The binary finds the app folder by its position: `app/src/product.rs::BUNDLED_APP` is the path from the bundle, and `app/src/product.rs::is_bundled` tells a package from a checkout run. `exthost/src/lib.rs::Runtime` takes the `bun` beside the executable before one on `PATH`.
 
+The packaged TypeScript extension starts tsrs over stdio. `port/tools/tsrs/package.ts::copyTsrs` checks the platform archive against its pinned SHA-512 even on a cache hit. Keep the executable beside its standard library declarations and ship its license. Update the version and all six npm integrity values together. The original TypeScript SDK remains available for plugins and commands using the tsserver protocol. Set `js/ts.experimental.useTsrs` to false and reload the window to use it throughout.
+
 **Invariant:** a new file the app reads at run time is added to `copyAppFiles`. A checkout run reads it from `upstream/`, so every test passes and only the packaged app fails. `port/tools/app-smoke` starts the package from outside the checkout to catch this.
 
 **Invariant:** every native binary in a package has the package's arch. `port/tools/package-app` rebuilds a `.node` of another arch with `node-gyp` and then fails on any Mach-O that `lipo -archs` reports as another arch; `port/tools/package-linux` does the same for ELF files. There are no universal builds.
@@ -59,7 +61,25 @@ What it needs, by name. No private key and no password is in the repository; `po
 | `vsrustium-notary` | A `notarytool` keychain profile on the build machine, stored once with `xcrun notarytool store-credentials`. It holds the Apple ID, the team and an app-specific password. |
 | `FOREIGN_IDENTITY` | Environment variable of `port/tools/update-check` only: a second signing identity, for the update that must be refused. |
 
-No workflow in `.github/workflows` signs, notarizes or publishes, and none reads a repository secret: they use only the run's own `github.token`.
+The macOS Release workflow in `.github/workflows/macos.yml` runs on a version tag or manually on `main` (select `prerelease` for Insiders). Review the commit before approving `macos-signing`. The two builds stage the apps without credentials. A fresh runner uses `port/tools/macos-sign` to import one Developer ID Application identity into a temporary keychain, sign both bundles and submit them to Apple. The final artifacts are `darwin-arm64` and `darwin-x64`, each with the update zip and its feeds. Publish them manually after the signing job succeeds.
+
+To provision or rotate the environment, export the Developer ID Application certificate with its private key from Keychain Access as a password-protected PKCS#12 file outside the checkout. Run `port/tools/macos-signing-secrets /path/to/DeveloperID.p12` from an interactive terminal with GitHub CLI access to the repository. It prompts for the export password, Apple Account email and an app-specific password, reads the team from the certificate and replaces the environment secrets `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_ID` and `APPLE_APP_SPECIFIC_PASSWORD`. Use the same team as the installed app so existing releases can update.
+
+### Microsoft Store
+
+Reserve RSCode as an MSIX app in Partner Center. From Product identity copy `Package/Identity/Name`, `Package/Identity/Publisher` and `Package/Properties/PublisherDisplayName` into GitHub Actions repository variables `STORE_IDENTITY_NAME`, `STORE_PUBLISHER` and `STORE_PUBLISHER_DISPLAY_NAME`. These fields go into the public manifest. Set the name last to enable packaging on stable releases.
+
+Run Microsoft Store on `main` to package the latest stable release. The workflow verifies the portable archives against the release digests and creates `store-x64` and `store-arm64`. Extract the two MSIX files from the combined `RSCode-Microsoft-Store` artifact and submit both in one Partner Center submission. Microsoft signs them. The editor runs desktop processes for terminals, language servers and extensions, which is why the manifest requests `runFullTrust`. Check the packaged app, terminal, extension host and opening a folder from the command line on Windows before publishing. Manual runs only package the release.
+
+After the first Store publication, optionally enable submission on stable releases. Associate an Entra application with Partner Center and grant it permission to manage submissions for this product. Configure a GitHub Actions federated credential with the repository's `microsoft-store` environment as its subject and audience `api://AzureADTokenExchange`. Restrict this environment to release tags and require a release reviewer. Set its variables `STORE_PRODUCT_ID` (Store ID), `STORE_CLIENT_ID` and `STORE_TENANT_ID`. No client secret is needed.
+
+Set the repository variable `STORE_AUTO_SUBMIT=true` last. Before approving the job, check the tag, workflow and both packages. Approval authorizes immediate publication after certification. The workflow rechecks the latest release, refuses a pending submission and updates both architectures together. If submission fails after creating a draft, inspect its state before retrying. Manage API-created drafts through the [Store submission API](https://learn.microsoft.com/windows/uwp/monetize/manage-app-submissions). Remove the variable to return to manual upload.
+
+### Windows releases
+
+For Windows, pushing a version tag such as `v1.151.0.2` or `v1.151.0.2-insider` starts the release build in `.github/workflows/windows.yml`. To stage packages before tagging, run Windows on `main` with `release` selected and choose `prerelease` for Insiders. A tag determines the channel and must match the packaged version. Ordinary branch checks stay unsigned. Publishing remains manual.
+
+Review the commit before approving the `windows-signing` environment. Only the two signing steps read its `CERTUM_EMAIL` and `CERTUM_OTP` secrets. Rotate any exposed TOTP seed with Certum before approving. The `sign` job uses the pinned ssign archive, checks the timestamp and Authenticode trust, and matches the SHA-256 certificate fingerprint in `port/tools/windows/sign.ps1`. Update the fingerprint when renewing the certificate. Publish only the final `win32-x64` and `win32-arm64` artifacts from a successful signing job. The one-day `unsigned-win32-*` artifacts are intermediate inputs.
 
 **Trap:** the login keychain stays locked in an ssh session, so codesign with a Developer ID fails there with `errSecInternalComponent`. `inGuiSession` in `port/tools/package-app` writes the commands to a `.command` file that Terminal opens in the GUI session and waits for its exit code. A build machine with no user logged in at the screen cannot sign with a Developer ID.
 
@@ -112,6 +132,20 @@ A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publis
 - The release notes carry the `port/tools/bench` table of this build against VS Code and Zed (AGENTS.md, "Benchmarks by release"); the README links to the latest release's notes for them.
 - `.github/workflows/linux.yml` builds the Linux packages (`.tar.gz`, AppImage, `.AppImage.zsync`, `.deb`, `.rpm`, `.flatpak`, `.snap`) as artifacts. Upload each AppImage and its matching `.zsync` to the same GitHub release without renaming either file. Publishing a release starts `.github/workflows/update-flake.yml` and `.github/workflows/update-issue-release-options.yml`, which commit to the default branch.
 
+### Release notes
+
+Copy [the release template](../.github/RELEASE_TEMPLATE.md) to a local draft. Lead with the change users will notice, keep upgrade warnings visible and remove empty sections and links to packages that did not ship. Check the names against the actual artifacts. The release page lists all assets and their SHA-256 digests.
+
+Fill in the prose, Zed version and test conditions. Enter the ten rows of medians from `port/tools/bench` for the packaged build using the default 90-second measurement window. Keep raw samples in `port/results/benchmark.md`. Leave `{{channel}}`, `{{version}}`, `{{upstream}}`, `{{compare}}`, `{{assets}}`, `{{release}}` and `{{chart}}` for `port/tools/release-notes.ts` (`render`).
+
+Run the generator from the repository root with the new and previous tags in that order. Use the actual tags, including any `-insider` suffix. Write the output to a different file from the draft.
+
+```sh
+bun port/tools/release-notes.ts draft.md v1.151.0.1 v1.150.0.1 > notes.md
+```
+
+Review the generated Markdown and [versioned SVG](../port/results/releases/v1.151.0.1.svg). Merge `port/results/releases/<tag>.svg` into `main` before publishing so the absolute image URL works on GitHub and in the editor. Keep earlier charts intact. Paste `notes.md` into the release draft or supply it with `--notes-file` when creating the release. GitHub does not apply the template automatically.
+
 ## Check a change
 
 - `port/tools/linux-build 'bun test port/tools/linux/appimage.test.ts'` builds small stable and Insiders images with the pinned runtime from GitHub. It reads the embedded update information, extracts the desktop entry without FUSE and checks the zsync filename, URL and checksum.
@@ -123,3 +157,10 @@ A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publis
 - `bun test port/tools/linux/rpm.test.ts` after a change to `port/tools/linux/rpm`, `port/tools/linux/system-files.ts` or `port/tools/linux/code.spec.template` (it skips where `rpmbuild` is missing, macOS); then install the package with `dnf install` on a clean Fedora (`port/notes.md` milestone 23, "RPM package").
 - `bun test port/tools/linux/deb.test.ts` after a change to `port/tools/linux/deb` or its templates (it skips where `dpkg-deb` is missing, macOS); then install the package on a clean Ubuntu 24.04 and Debian 13 and run `port/tools/linux/smoke` with `APP=/usr/share/rscode/rscode` (`port/notes.md` milestone 23, "Debian package").
 - `port/tools/check-licenses` after a new crate, `port/tools/telemetry-source-check` after a change to what ships.
+
+## Installer artwork and repository preview
+
+- On the Studio with uv installed, run `port/tools/studio 'DMG=1 port/tools/package-app'` with the usual signing options to add a disk image next to the update zip. The app inside retains its signature and any stapled ticket. The disk image itself is unsigned. The feed continues to point to the zip.
+- For a layout check with an existing bundle, run `port/tools/studio 'uvx --from dmgbuild==1.6.7 dmgbuild -s port/tools/dmg.py -D app=native/target/RSCode.app RSCode native/target/RSCode.dmg'`. Keep the 640 × 400 background and its double-size counterpart aligned with `port/tools/dmg.py` `icon_locations`.
+- Windows setup reads `port/assets/wizard.bmp` and `port/assets/wizard-small.bmp` through `port/tools/windows/code.iss` `WizardImageFile` and `WizardSmallImageFile`. Check the welcome, license and finish pages in an interactive install.
+- Upload `port/assets/social-preview.png` in the repository's Settings → General → Social preview. GitHub stores this separately from the README.

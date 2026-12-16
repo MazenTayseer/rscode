@@ -88,6 +88,21 @@ fn output_items_find_their_cell_by_output_id() {
 }
 
 #[test]
+fn output_items_ignore_missing_output_with_explicit_index() {
+    let mut model = notebook(&["a"]);
+    // notebookCellTextModel.ts changeOutputItems ignores a missing output even when the cell is known.
+    for edit in [
+        json!({ "editType": 7, "index": 0, "outputId": "gone", "items": [] }),
+        json!({ "editType": 7, "index": 0, "items": [] }),
+    ] {
+        let applied = model.apply_edits(&[edit]).unwrap();
+        assert!(applied.event.is_none());
+        assert_eq!(model.version_id, 0);
+        assert!(!model.dirty);
+    }
+}
+
+#[test]
 fn snapshots_leave_out_transient_metadata() {
     let cells = vec![json!({ "cellKind": CODE, "language": "python", "source": "x", "outputs": [], "metadata": { "keep": 1, "drop": 2 } })];
     let (model, _) = NotebookModel::new(file_uri("/w/a.nb"), "test", &json!({ "cells": cells, "metadata": { "doc": 1 } }), json!({ "transientCellMetadata": { "drop": true } }));

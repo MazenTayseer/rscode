@@ -63,6 +63,15 @@ pub struct Group {
     pub hide_when_empty: bool,
     pub context_value: Option<String>,
     pub resources: Vec<Resource>,
+    /// Names the current `resources`: it is new for each group and after each change to them, and never repeats, so a
+    /// view can reuse what it derived from the resources while it stays the same.
+    pub revision: u64,
+}
+
+/// A `Group::revision` no other group or state of one has had.
+fn next_revision() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 /// `SCMRawResource`.
@@ -179,6 +188,16 @@ impl Scm {
             return ScmChange::Changed;
         }
         let Some(provider) = self.provider_mut(handle) else { return ScmChange::None };
+        // The arms below index args[1]/args[2]; a short call from an extension must not panic, so pad to the arity
+        // they assume, which leaves a missing argument as null the way upstream reads undefined (#816).
+        let mut padded;
+        let args: &[Value] = if args.len() >= 3 {
+            args
+        } else {
+            padded = args.to_vec();
+            padded.resize(3, Value::Null);
+            &padded
+        };
         match method {
             "$updateSourceControl" => update_features(provider, &args[1]),
             "$registerGroups" => {
@@ -190,6 +209,7 @@ impl Scm {
                         hide_when_empty: group[3]["hideWhenEmpty"] == true,
                         context_value: group[3]["contextValue"].as_str().map(str::to_string),
                         resources: Vec::new(),
+                        revision: next_revision(),
                     });
                 }
                 splice_resource_states(provider, &args[2]);
@@ -273,6 +293,7 @@ fn splice_resource_states(provider: &mut Provider, splices: &Value) {
             let resources = splice[2].as_array().into_iter().flatten().map(resource);
             group.resources.splice(start..start + delete, resources);
         }
+        group.revision = next_revision();
     }
 }
 
@@ -322,5 +343,17 @@ mod tests {
         assert!(scm.provider(0).unwrap().groups[1].resources.is_empty());
         scm.apply("$unregisterSourceControl", &[json!(0)]);
         assert!(scm.providers.is_empty());
+    }
+
+    #[test]
+    fn short_calls_do_not_panic_after_a_provider_is_registered() {
+        // Once a provider is registered, the match arms index args[1]/args[2]. A buggy or hostile extension can send
+        // any of these with just the handle; a missing argument must read as null, not abort the window (#816).
+        let mut scm = Scm::default();
+        scm.apply("$registerSourceControl", &[json!(0), json!(null), json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/r" })]);
+        for method in ["$updateSourceControl", "$registerGroups", "$updateGroup", "$updateGroupLabel", "$unregisterGroup", "$spliceResourceStates", "$setInputBoxValue", "$setInputBoxEnablement", "$showValidationMessage"] {
+            scm.apply(method, &[json!(0)]);
+        }
+        assert!(scm.provider(0).is_some());
     }
 }

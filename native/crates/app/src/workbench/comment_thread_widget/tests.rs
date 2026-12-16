@@ -7,6 +7,39 @@ use super::*;
 use crate::menus::{Entry, MenuItem};
 use crate::workbench::goto_symbol::tests::open;
 
+/// commentThreadWidget.ts sets `commentController` from the registered controller id, even after a features update.
+#[gpui::test]
+fn thread_title_actions_use_the_registered_controller_id(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-thread-controller", "one\ntwo\n");
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let record = ran.clone();
+        workbench.commands.register("test.resolve", move |_, args, _, _| {
+            record.lock().unwrap().extend(args);
+            crate::commands::Outcome::done()
+        });
+        for (id, when) in [("test.resolve", "commentController == review"), ("test.other", "commentController == other")] {
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            let when = crate::contextkey::Expr::deserialize(when);
+            workbench.menus.push(MenuItem { menu: MenuId::CommentThreadTitle, entry, title: id.into(), group: "inline".into(), order: 0., when });
+        }
+        let mut request = |method: &str, args: &[Value]| drop(workbench.handle_comments_request(method, args, window, cx));
+        request("$registerCommentController", &[json!(1), json!("review"), json!("Review"), json!("test.ext")]);
+        request("$updateCommentControllerFeatures", &[json!(1), json!({ "reactionHandler": true })]);
+        let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
+        let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+        request("$createCommentThread", &[json!(1), json!(7), json!("t"), resource.clone(), range, json!([comment]), json!({ "value": "test.ext" }), json!(false)]);
+        request("$updateCommentThread", &[json!(1), json!(7), json!("t"), resource, json!({ "collapseState": 1, "contextValue": "other" })]);
+    });
+    cx.run_until_parked();
+    let resolve = cx.debug_bounds("comment-thread-action-test.resolve").expect("the review controller's action shows in the header");
+    assert!(cx.debug_bounds("comment-thread-action-test.other").is_none());
+    cx.simulate_click(resolve.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(*ran.lock().unwrap(), vec![json!({ "$mid": 7, "commentControlHandle": 1, "commentThreadHandle": 7 })]);
+}
+
 /// An expanded thread gets a zone below its range, the glyph toggle removes it, and the reply form grows it; a
 /// reply button runs its command with the `CommentReply` and hides the form. The reply is a code editor with the
 /// focus: typed text reaches its model and Cmd+Enter submits it (simpleCommentEditor.ts, `editor.action.submitComment`).

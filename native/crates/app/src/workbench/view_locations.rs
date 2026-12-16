@@ -512,7 +512,8 @@ impl Workbench {
         if let Some(container) = self.side_bar_container() {
             let draws_moved_views = matches!(pane_container(container), PaneContainer::Generated(_));
             for view in self.views_in(container) {
-                if view.default_container != container || draws_moved_views {
+                // `visibleViewDescriptors`, as the panel does: the Graph without a history provider is not drawn.
+                if (view.default_container != container || draws_moved_views) && self.movable_view_shown(&view) {
                     panes.push(self.movable_view_pane(view.id, window, cx));
                 }
             }

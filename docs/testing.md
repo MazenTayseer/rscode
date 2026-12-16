@@ -4,9 +4,18 @@ The port's bar is "the same as VS Code", so most checks compare with upstream: i
 
 ## Where tests run
 
-Builds and tests run on the build machine (the Studio), not on a laptop: `port/tools/studio 'port/tools/cargo-test <name>'`. The tool mirrors the checkout, uncommitted changes included, and runs the command there. A tool that opens a window runs in a GUI lane: `port/tools/studio --lane '<command>'`. `port/tools/linux-build` and `port/tools/windows-build` run a command for the other two systems.
+With SSH access to the Studio, run builds and tests through `port/tools/studio`. It mirrors the checkout, including uncommitted changes, and runs the command there.
 
-`port/tools/cargo-test [-p <crate>] [<filter>...]` (default crate `app`) runs `cargo gc test` in `native/` and prints only compile errors, failed tests and the summary lines. It exits non-zero when cargo fails or when the filter matches no test, where `cargo test ... | rg` passes on both. Use it on any machine, through `port/tools/studio` too.
+If you don't have SSH access or the Studio is unreachable, follow the setup in [CONTRIBUTING.md](../CONTRIBUTING.md) to build and run non-GUI tests locally. For example, choose the command below that matches your setup to run the notebook model tests from the repository root.
+
+| Where | Command |
+|---|---|
+| Local checkout | `port/tools/cargo-test -p app notebook::tests::` |
+| Studio | `port/tools/studio 'port/tools/cargo-test -p app notebook::tests::'` |
+
+Tools that open a window run in a GUI lane on the Studio with `port/tools/studio --lane '<command>'`. `port/tools/linux-build` and `port/tools/windows-build` run a command for the other two systems.
+
+`port/tools/cargo-test [-p <crate>] [<filter>...]` (default crate `app`) runs `cargo gc test` in `native/` and prints only compile errors, failed tests and the summary lines. It exits non-zero when cargo fails or when the filter matches no test, where `cargo test ... | rg` passes on both.
 
 `.github/workflows/ci.yml` runs on each push to `main` and each pull request: the repository checks (`ledger-check`, the tests of `port/tools`, `docs-check`, plus licenses and advisories when dependency files change or on `main`), clippy's SAFETY check, and `cargo test --workspace --lib --bins --tests`. Pull requests run Linux x64 (plus macOS arm64 when macOS-specific, build, Cargo or CI files change); `push` to `main` and `workflow_dispatch` run both Linux x64 and macOS arm64 including the smoke runs (`port/tools/linux/smoke`: the app starts in a window, git and emmet activate, an edit saves to disk). Windows (M24) is paused and runs by hand in `windows.yml`. The checks that need the reference app and a window do not run there.
 

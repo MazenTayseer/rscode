@@ -1158,6 +1158,7 @@ impl Workbench {
             .bg(self.color("editor.background"))
             .text_color(self.color("editor.foreground"))
             .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| workbench.editor_wheel(event, window, cx)))
+            .on_pinch(self.editor_pinch(editor.model_id, cx))
             .children(rows)
     }
 

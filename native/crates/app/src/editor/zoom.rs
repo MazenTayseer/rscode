@@ -30,6 +30,17 @@ impl EditorZoom {
         changed
     }
 
+    /// Chromium's touchpad_pinch_event_queue.cc sends one signed wheel tick per pinch update.
+    /// wheel_event.cc scales wheelDeltaY by the device scale and mouseEvent.ts divides it by 120.
+    /// GPUI reports a separate gesture, so a nearby two-finger scroll must not borrow its zoom modifier.
+    pub fn pinch(&mut self, delta: f32, scale_factor: f32) -> bool {
+        if delta == 0. || !delta.is_finite() {
+            return false;
+        }
+        self.gesture = None;
+        self.set_level(self.level + delta.signum() / scale_factor / 5.)
+    }
+
     /// A wheel event with `editor.mouseWheelZoom` on, `delta_y` in `StandardWheelEvent` units (positive up).
     /// A mouse notch with Cmd or Ctrl zooms one level; a trackpad gesture that began with them zooms by a fifth
     /// of its accumulated delta. Returns whether the event zoomed, so the editor does not scroll.
@@ -87,6 +98,23 @@ mod tests {
         assert!(zoom.wheel(3., true, true, now));
         assert!(zoom.wheel(-0.5, true, true, now));
         assert_eq!(zoom.level(), 1.);
+    }
+
+    #[test]
+    fn a_pinch_is_a_scaled_trackpad_tick_independent_of_nearby_scrolls() {
+        let mut zoom = EditorZoom::default();
+        let now = Instant::now();
+        assert!(zoom.wheel(5., false, true, now));
+        assert!(zoom.pinch(0.1, 2.));
+        assert_eq!(zoom.level(), 1.1);
+        assert!(!zoom.wheel(2., false, false, now));
+        assert!(zoom.pinch(-0.02, 2.));
+        assert_eq!(zoom.level(), 1.);
+        assert!(!zoom.pinch(0., 1.));
+        assert!(!zoom.pinch(f32::NAN, 1.));
+        zoom.set_level(20.);
+        assert!(!zoom.pinch(0.1, 1.));
+        assert_eq!(zoom.level(), 20.);
     }
 
     #[test]

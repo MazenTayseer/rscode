@@ -55,6 +55,39 @@ fn active_file_in(folder: Option<&Path>, cx: &mut VisualTestContext) -> Option<P
     found.unwrap().read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone())).unwrap()
 }
 
+/// editorDropTarget.ts and dnd.ts `handleWorkspaceDrop`: a plain drop over text opens the folder.
+#[gpui::test]
+fn folder_dropped_on_text_opens_the_workspace(cx: &mut TestAppContext) {
+    check_folder_drop("drop-text", "{}", false, cx);
+}
+
+#[gpui::test]
+fn folder_dropped_on_text_respects_open_folders_in_new_window(cx: &mut TestAppContext) {
+    check_folder_drop("drop-new", r#"{ "window.openFoldersInNewWindow": "on" }"#, true, cx);
+}
+
+fn check_folder_drop(name: &str, settings: &str, new_window: bool, cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with(name, settings, cx);
+    let project = dir.join("project");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(project.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let lines = cx.debug_bounds("editor-view-lines").unwrap();
+    let position = lines.origin + gpui::point(gpui::px(4.), gpui::px(8.));
+    let paths = gpui::ExternalPaths(vec![project.clone()].into());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position });
+    cx.run_until_parked();
+    if new_window {
+        assert_eq!(window_folders(cx), [None, Some(project)]);
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.group_ids_mru().len()), 1);
+    } else {
+        assert_eq!(window_folders(cx), [Some(project)]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// workspaceCommands.ts `vscode.openFolder` with `forceReuseWindow` (windowsMainService.ts `shouldOpenNewWindow`):
 /// the folder replaces this window even with `window.openFoldersInNewWindow` on.
 #[gpui::test]

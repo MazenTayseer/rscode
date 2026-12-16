@@ -1170,6 +1170,9 @@ impl Workbench {
         let mut changed = false;
         for index in 0..self.host.notebooks.editors.len() {
             let editor = &self.host.notebooks.editors[index];
+            if !self.host.notebooks.sent_editors.contains(&editor.id) {
+                continue;
+            }
             let Some(model) = self.host.notebooks.model(&editor.notebook) else { continue };
             let view = self.notebook_views.views.get(&editor.tab_model_id);
             let (top, height) = view.map_or((0., 0.), |view| (view.scroll_top, f32::from(view.bounds.get().size.height)));
@@ -1496,6 +1499,7 @@ impl Workbench {
                     .absolute()
                     .inset_0()
                     .block_mouse_except_scroll()
+                    .on_pinch(self.editor_pinch(editor.model_id, cx))
                     .child(canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).size_full())
                     .on_mouse_down(
                         MouseButton::Left,

@@ -11,8 +11,18 @@ use crate::{DIRECTORY, FILE, FileSystem, LOCKED, Resource, Result, SYMBOLIC_LINK
 use crate::{FILE_EXISTS, FILE_IS_A_DIRECTORY, FILE_NOT_A_DIRECTORY, FILE_NOT_FOUND, NO_PERMISSIONS, UNAVAILABLE, UNKNOWN, provider_error};
 
 /// diskFileSystemProviderClient.ts on macOS: FileReadWrite, FileOpenReadWriteClose, FileReadStream, FileFolderCopy,
-/// FileWriteUnlock, FileAtomicRead/Write/Delete, FileClone, FileRealpath, FileAppend, Trash; no PathCaseSensitive.
-pub const CAPABILITIES: u32 = 2 | 4 | 16 | 8 | (1 << 13) | (1 << 14) | (1 << 15) | (1 << 16) | (1 << 17) | (1 << 18) | (1 << 19) | (1 << 12);
+/// FileWriteUnlock, FileAtomicRead/Write/Delete, FileClone, FileRealpath, FileAppend, Trash. CASE_SENSITIVITY folds in
+/// PathCaseSensitive on Linux so every reader of this constant, not just Disk, advertises it (#631).
+pub const CAPABILITIES: u32 = 2 | 4 | 16 | 8 | (1 << 13) | (1 << 14) | (1 << 15) | (1 << 16) | (1 << 17) | (1 << 18) | (1 << 19) | (1 << 12) | CASE_SENSITIVITY;
+
+/// diskFileSystemProvider.ts adds PathCaseSensitive on Linux, whose file system is case sensitive. Without it a
+/// rename that only changes a name's case is taken for the same path and silently replaces the existing target (#631).
+/// Folded into CAPABILITIES above so Providers and FileUserDataProvider, which the explorer's edits go through, report
+/// it too; macOS and Windows keep the base set.
+#[cfg(target_os = "linux")]
+const CASE_SENSITIVITY: u32 = crate::PATH_CASE_SENSITIVE;
+#[cfg(not(target_os = "linux"))]
+const CASE_SENSITIVITY: u32 = 0;
 
 /// The `file` scheme only.
 pub struct Disk;
@@ -354,5 +364,26 @@ impl crate::operations::WorkingCopyFiles for Disk {
 
     fn empty_file(&mut self, _: &Resource) -> Vec<u8> {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_disk_provider_advertises_case_sensitivity_only_on_linux() {
+        // The file system is case sensitive on Linux and case insensitive elsewhere, so the move validation can tell a
+        // case-only rename from a no-op and refuse to replace the existing target (#631).
+        let case_sensitive = Disk.capabilities("file").unwrap() & crate::PATH_CASE_SENSITIVE != 0;
+        assert_eq!(case_sensitive, cfg!(target_os = "linux"));
+    }
+
+    #[test]
+    fn every_reader_of_the_constant_gets_case_sensitivity_on_linux() {
+        // Providers (the explorer's edits in a normal window) and FileUserDataProvider both report
+        // CAPABILITIES, so the bit has to live in the constant, not only in Disk::capabilities (#631).
+        let in_constant = CAPABILITIES & crate::PATH_CASE_SENSITIVE != 0;
+        assert_eq!(in_constant, cfg!(target_os = "linux"));
     }
 }

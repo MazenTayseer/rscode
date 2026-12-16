@@ -59,9 +59,7 @@ pub(super) struct Controller {
     pub(super) id: String,
     pub(super) extension_id: String,
     pub(super) label: String,
-    /// `CommentControllerFeatures.contextValue`, the `commentController` context key.
-    pub(super) context_value: Option<String>,
-    /// `CommentControllerFeatures.reactionHandler`: reactions toggle.
+    /// `CommentProviderFeatures.reactionHandler`: reactions toggle.
     pub(super) reaction_handler: bool,
     /// `updateCommentingRanges` was called, which registers the view upstream.
     pub(super) has_commenting_ranges: bool,
@@ -98,11 +96,10 @@ impl Workbench {
         match method {
             "$registerCommentController" => {
                 let text = |index: usize| arg(index).as_str().unwrap_or_default().to_owned();
-                self.comments.controllers.push(Controller { handle, id: text(1), extension_id: text(3), label: text(2), context_value: None, reaction_handler: false, has_commenting_ranges: false, threads: Vec::new() });
+                self.comments.controllers.push(Controller { handle, id: text(1), extension_id: text(3), label: text(2), reaction_handler: false, has_commenting_ranges: false, threads: Vec::new() });
             }
             "$updateCommentControllerFeatures" => {
                 if let Some(controller) = self.comment_controller_mut(handle) {
-                    controller.context_value = arg(1)["contextValue"].as_str().map(str::to_owned);
                     controller.reaction_handler = arg(1)["reactionHandler"] == true;
                 }
             }

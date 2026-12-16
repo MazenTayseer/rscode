@@ -457,3 +457,50 @@ fn shared_menu_titles_follow_their_own_keys_without_changing_actions() {
     assert!(matches!(command(MenuId::MenubarFileMenu, "workbench.action.files.save"), MenuAction::Command { title, enabled: false, .. } if title == "&&Zapisz" && mnemonic_menu_label(&title) == "Zapisz"));
     assert!(actions(MenuId::EditorContext).iter().any(|action| matches!(action, MenuAction::Submenu { title, actions, .. } if title == "Podejrzyj" && actions.iter().any(|item| matches!(item, MenuAction::Command { id, title, enabled: false, .. } if id == "editor.action.peekDefinition" && title == "Podejrzyj definicję")))));
 }
+
+/// namedLayouts.contribution.ts `NamedLayoutsMenu` and commentsEditorContribution.ts `CommentGlyphContext`: neither
+/// menu is in the reference dump's `nlsKeys`, so their titles resolve by their own keys.
+#[test]
+fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution": {
+            "newLayout": "Neues Layout...", "renameLayout": "Layout umbenennen...", "deleteLayout": "Layout löschen...",
+        },
+        "vs/workbench/browser/actions/layoutActions": {
+            "primary sidebar": "Primäre Seitenleiste", "secondarySideBar": "Sekundäre Seitenleiste", "panel": "Bereich",
+            "customizeLayout": "Layout anpassen...",
+        },
+        "vs/workbench/contrib/modernUI/browser/modernUI.contribution": { "layoutDensity": "Layoutdichte" },
+        "vs/workbench/contrib/comments/browser/commentsEditorContribution": {
+            "comments.collapseAll": "Alle Kommentare einklappen", "comments.expandAll": "Alle Kommentare ausklappen",
+            "comments.toggleCommenting": "Editor-Kommentierung umschalten",
+        },
+    }));
+    let registry = workbench_menus();
+    let context = HashMap::from([
+        ("config.workbench.experimental.modernUI".to_string(), json!(true)),
+        ("config.workbench.namedLayouts.enabled".to_string(), json!(true)),
+        ("hasNamedLayouts".to_string(), json!(true)),
+        ("workspaceHasCommenting".to_string(), json!(true)),
+    ]);
+    let command = |menu, id: &str| {
+        menu_actions(&registry, menu, &context)
+            .into_iter()
+            .find_map(|action| match action {
+                MenuAction::Command { id: actual, title, .. } if actual == id => Some(title),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(command(MenuId::NamedLayoutsMenu, "workbench.action.toggleSidebarVisibility"), "Primäre Seitenleiste");
+    assert_eq!(command(MenuId::NamedLayoutsMenu, "workbench.action.toggleAuxiliaryBar"), "Sekundäre Seitenleiste");
+    assert_eq!(command(MenuId::NamedLayoutsMenu, "workbench.action.togglePanel"), "Bereich");
+    assert_eq!(command(MenuId::NamedLayoutsMenu, "workbench.action.newLayout"), "Neues Layout...");
+    assert_eq!(command(MenuId::NamedLayoutsMenu, "workbench.action.renameLayout"), "Layout umbenennen...");
+    assert_eq!(command(MenuId::NamedLayoutsMenu, "workbench.action.customizeLayout"), "Layout anpassen...");
+    assert_eq!(command(MenuId::NamedLayoutsMenu, "workbench.action.deleteLayout"), "Layout löschen...");
+    assert!(menu_actions(&registry, MenuId::NamedLayoutsMenu, &context).iter().any(|action| matches!(action, MenuAction::Submenu { title, .. } if title == "Layoutdichte")));
+    assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.collapseAllComments"), "Alle Kommentare einklappen");
+    assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.expandAllComments"), "Alle Kommentare ausklappen");
+    assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.toggleCommenting"), "Editor-Kommentierung umschalten");
+}

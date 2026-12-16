@@ -1157,8 +1157,7 @@ impl Workbench {
             }))
             .on_drop(cx.listener(move |workbench, dragged: &DraggedTerminal, window, cx| workbench.drop_terminal(*dragged, group, window, cx)))
             .on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
-                let Some(target) = workbench.drop_target_group(group) else { return };
-                workbench.drop_external_paths(paths.paths().to_vec(), target, window, cx);
+                workbench.drop_external_paths(paths.paths().to_vec(), group, window, cx);
             }))
             .children(overlay)
     }
@@ -1250,23 +1249,31 @@ impl Workbench {
         })
     }
 
-    /// dnd.ts `ResourcesDropHandler.handleDrop` for files from outside the window: a workspace file or a single folder
-    /// opens in a new window, several folders enter an untitled workspace (`handleWorkspaceDrop`), the files open
-    /// pinned in the target group and join the recently opened list.
-    pub(super) fn drop_external_paths(&mut self, paths: Vec<PathBuf>, target: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let workspaces: Vec<&PathBuf> = paths.iter().filter(|path| path.is_dir() || path.extension().is_some_and(|extension| extension == "code-workspace")).collect();
+    /// dnd.ts `handleWorkspaceDrop` runs before editorDropTarget.ts `ensureTargetGroup`: only files need a split.
+    pub(super) fn drop_external_paths(&mut self, paths: Vec<PathBuf>, group: u32, window: &mut Window, cx: &mut Context<Self>) {
+        use super::workspace_actions::Openable;
+
+        let mut workspaces = Vec::new();
+        let mut has_workspace_file = false;
+        for path in &paths {
+            if path.extension().is_some_and(|extension| extension == "code-workspace") {
+                has_workspace_file = true;
+            } else if !path.is_dir() {
+                continue;
+            }
+            workspaces.push(path.clone());
+        }
         if !workspaces.is_empty() {
-            let folders: Vec<super::workspace_editing::FolderToAdd> = workspaces.iter().filter(|path| path.is_dir()).map(|path| super::workspace_editing::file_folder_to_add((*path).clone(), None)).collect();
-            // Upstream's `isTemporaryWorkspace` branch is left out: the port has no `tmp:` workspaces.
-            if workspaces.len() > folders.len() || folders.len() == 1 {
-                for path in workspaces {
-                    super::host::open_new_window(Some(path.clone()), cx);
-                }
+            self.editor_groups.drop_target = None;
+            if has_workspace_file || workspaces.len() == 1 {
+                self.open_window(workspaces.into_iter().map(Openable::Workspace).collect(), None, false, window, cx);
             } else {
+                let folders = workspaces.into_iter().map(|path| super::workspace_editing::file_folder_to_add(path, None)).collect();
                 self.create_and_enter_workspace(folders, None, window, cx);
             }
             return;
         }
+        let target = self.drop_target_group(group).unwrap_or(group);
         self.open_dropped_files(paths, target, None, window, cx);
     }
 

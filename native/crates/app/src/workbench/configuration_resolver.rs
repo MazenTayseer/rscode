@@ -117,6 +117,41 @@ pub(super) fn task_with_variables(mut task: crate::tasks::configuration::Task, r
     task
 }
 
+/// baseConfigurationResolverService.ts `commandVariable.noStringType`.
+fn command_variable_error(command: &str) -> String {
+    crate::nls::localize_args("vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService#commandVariable.noStringType", "Cannot substitute command variable '{0}' because command did not return a result of type string.", &[command])
+}
+
+/// baseConfigurationResolverService.ts `inputVariable.noInputSection`.
+fn no_input_section_error(variable: &str) -> String {
+    crate::nls::localize_args("vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService#inputVariable.noInputSection", "Variable '{0}' must be defined in an '{1}' section of the debug or task configuration.", &[variable, "inputs"])
+}
+
+/// baseConfigurationResolverService.ts `inputVariable.undefinedVariable`.
+fn undefined_input_error(variable: &str) -> String {
+    crate::nls::localize_args("vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService#inputVariable.undefinedVariable", "Undefined input variable '{0}' encountered. Remove or define '{0}' to continue.", &[variable])
+}
+
+/// baseConfigurationResolverService.ts `inputVariable.missingAttribute`.
+fn input_missing_attribute_error(variable: &str, kind: &str, attribute: &str) -> String {
+    crate::nls::localize_args("vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService#inputVariable.missingAttribute", "Input variable '{0}' is of type '{1}' and must include '{2}'.", &[variable, kind, attribute])
+}
+
+/// baseConfigurationResolverService.ts `inputVariable.command.noStringType`.
+fn input_command_error(variable: &str, command: &str) -> String {
+    crate::nls::localize_args("vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService#inputVariable.command.noStringType", "Cannot substitute input variable '{0}' because command '{1}' did not return a result of type string.", &[variable, command])
+}
+
+/// baseConfigurationResolverService.ts `inputVariable.unknownType`.
+fn unknown_input_type_error(variable: &str) -> String {
+    crate::nls::localize_args("vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService#inputVariable.unknownType", "Input variable '{0}' can only be of type 'promptString', 'pickString', or 'command'.", &[variable])
+}
+
+/// baseConfigurationResolverService.ts `inputVariable.defaultInputValue`.
+fn default_input_description() -> String {
+    crate::nls::localize_key(Some("vs/workbench/services/configurationResolver/browser/baseConfigurationResolverService#inputVariable.defaultInputValue"), "(Default)").into_owned()
+}
+
 /// `resolveWithInteraction(folder, config, section, variableToCommandMap)`: each `${command:...}` runs its command
 /// (named through `commands`, a debugger's `variables`) with the configuration resolved so far, each `${input:...}`
 /// asks as its `inputs` entry says. The variables with their values, or `None` when the user cancels a prompt.
@@ -131,11 +166,11 @@ pub(super) async fn resolve_with_interaction(this: &WeakEntity<Workbench>, cx: &
                 match run_command(this, cx, &command, vec![so_far]).await? {
                     Value::Null => None,
                     Value::String(text) => Some(text),
-                    _ => return Err(format!("Cannot substitute command variable '{command}' because command did not return a result of type string.")),
+                    _ => return Err(command_variable_error(&command)),
                 }
             }
             Interactive::Input(name) => {
-                let Some(inputs) = inputs else { return Err(format!("Variable '{name}' must be defined in an 'inputs' section of the debug or task configuration.")) };
+                let Some(inputs) = inputs else { return Err(no_input_section_error(name)) };
                 show_user_input(this, cx, section, name, inputs, commands).await?
             }
         };
@@ -157,10 +192,10 @@ pub(super) async fn resolve_with_interaction_replace(this: &WeakEntity<Workbench
 /// typed (`configResolveInputLru`) offered first.
 async fn show_user_input(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, section: &str, variable: &str, inputs: &[Value], commands: &Map<String, Value>) -> Result<Option<String>, String> {
     let Some(info) = inputs.iter().rev().find(|input| input["id"] == variable) else {
-        return Err(format!("Undefined input variable '{variable}' encountered. Remove or define '{variable}' to continue."));
+        return Err(undefined_input_error(variable));
     };
     let kind = info["type"].as_str().unwrap_or_default();
-    let missing = |attribute: &str| format!("Input variable '{variable}' is of type '{kind}' and must include '{attribute}'.");
+    let missing = |attribute: &str| input_missing_attribute_error(variable, kind, attribute);
     let key = format!("{section}.{variable}");
     let previous = this.update(cx, |workbench, _| read_input_lru(&workbench.workspace_storage.lock().unwrap()).into_iter().find(|(stored, _)| *stored == key).map(|(_, value)| value)).map_err(|_| "Canceled".to_owned())?;
     let top = commands.get(&format!("input:{variable}")).and_then(Value::as_str).map(str::to_owned).or(previous).or_else(|| info["default"].as_str().map(str::to_owned));
@@ -198,7 +233,7 @@ async fn show_user_input(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowConte
                 let label = label.map_or_else(|| value.clone(), |label| format!("{label}: {value}"));
                 let mut item = Item { label, ..Item::default() };
                 if info["default"].as_str() == Some(value.as_str()) {
-                    item.description = Some("(Default)".into());
+                    item.description = Some(default_input_description());
                     picks.insert(0, (value, item));
                 } else if top.as_deref() == Some(value.as_str()) {
                     picks.insert(0, (value, item));
@@ -223,10 +258,10 @@ async fn show_user_input(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowConte
             match run_command(this, cx, command, args).await? {
                 Value::Null => Ok(None),
                 Value::String(text) => Ok(Some(text)),
-                _ => Err(format!("Cannot substitute input variable '{variable}' because command '{command}' did not return a result of type string.")),
+                _ => Err(input_command_error(variable, command)),
             }
         }
-        _ => Err(format!("Input variable '{variable}' can only be of type 'promptString', 'pickString', or 'command'.")),
+        _ => Err(unknown_input_type_error(variable)),
     }
 }
 

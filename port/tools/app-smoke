@@ -52,6 +52,14 @@ guess=$?
 grep -E '^(ok|FAILED) ' "$dir/guess-log" || tail -20 "$dir/guess-log"
 echo "encoding guess: exit $guess"
 [[ $guess == 0 ]] || code=1
+# Exercise the packaged TypeScript extension through the host, including the native SDK's standard library.
+printf 'const word = "hello";\nword.toUpperCase();\nconst bad: number = word;\n' >"$dir/workspace/tsrs-smoke.ts"
+tests=$repo/port/fixtures/extensions/tsrs-tests
+env -u VSCODE_GPUI_EXTENSIONS PATH=/usr/bin:/bin timeout 90 "$APP/Contents/MacOS/rscode" "$dir/workspace" --user-data-dir "$dir/user-data" --skip-welcome --disable-workspace-trust \
+  --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/tests" >"$dir/tsrs-log" 2>&1
+tsrs=$?
+grep '^ok tsrs' "$dir/tsrs-log" || tail -30 "$dir/tsrs-log"
+[[ $tsrs == 0 ]] || code=1
 rm -rf "$dir"
 echo "app smoke: exit $code"
 exit $code

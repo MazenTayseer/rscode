@@ -77,7 +77,7 @@ fn number_replace(value: &str, up: bool) -> Option<String> {
     let decimals = value.len() as f64 - value.rfind('.').map_or(0., |dot| dot as f64 + 1.);
     let precision = 10f64.powf(decimals);
     let stepped = (number * precision).floor() + if up { precision } else { -precision };
-    Some(js_number_to_string(stepped / precision))
+    Some(config::variables::js_number(stepped / precision))
 }
 
 /// `Number(value)` where it equals `parseFloat(value)`: a decimal literal or `Infinity`, else none.
@@ -90,24 +90,6 @@ fn js_number(value: &str) -> Option<f64> {
         return None;
     }
     value.parse().ok()
-}
-
-/// `String(number)`: exponent notation from 1e21 and below 1e-6, as JavaScript formats numbers.
-fn js_number_to_string(number: f64) -> String {
-    if number.is_infinite() {
-        return if number < 0. { "-Infinity".into() } else { "Infinity".into() };
-    }
-    if number == 0. {
-        return "0".into();
-    }
-    if number.abs() >= 1e21 || number.abs() < 1e-6 {
-        let formatted = format!("{number:e}");
-        return match formatted.split_once('e') {
-            Some((mantissa, exponent)) if !exponent.starts_with('-') => format!("{mantissa}e+{exponent}"),
-            _ => formatted,
-        };
-    }
-    number.to_string()
 }
 
 const VALUE_SETS: [&[&str]; 4] = [
@@ -148,8 +130,8 @@ mod tests {
         assert_eq!(next_value("Private", false).as_deref(), Some("WriteOnly"));
         assert_eq!(next_value("protected", true).as_deref(), Some("private"));
         assert_eq!(next_value("maybe", true), None);
-        assert_eq!(js_number_to_string(1e21), "1e+21");
-        assert_eq!(js_number_to_string(1.5e-7), "1.5e-7");
+        assert_eq!(config::variables::js_number(1e21), "1e+21");
+        assert_eq!(config::variables::js_number(1.5e-7), "1.5e-7");
     }
 
     fn replace(text: &str, anchor: usize, head: usize, up: bool) -> (String, Selection) {

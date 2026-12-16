@@ -111,16 +111,19 @@ impl Workbench {
 
     /// mainThreadWindow.ts `$openUri`: the string the extension passed when parsing it gives the same uri.
     pub(crate) fn api_open_uri(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let uri = match Uri::from_json(&args[0]) {
+        // A missing argument reaches upstream as undefined, not a crash, so read each one tolerantly (#816).
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let uri = match Uri::from_json(at(0)) {
             Ok(uri) => uri,
             Err(error) => return Outcome::Ready(Err(error_value(&error))),
         };
-        let target = match args[1].as_str() {
+        let target = match at(1).as_str() {
             Some(text) if Uri::parse(text).is_ok_and(|parsed| parsed.to_string(false) == uri.to_string(false)) => Target::Text(text.to_owned()),
             _ => Target::Uri(uri),
         };
-        let contributed_openers = ContributedOpeners::from_json(&args[2]["allowContributedOpeners"]);
-        let options = OpenOptions { open_external: true, contributed_openers, open_to_side: args[2]["openToSide"] == true, open_in_modal: args[2]["openInModal"] == true, ..OpenOptions::default() };
+        let contributed_openers = ContributedOpeners::from_json(&at(2)["allowContributedOpeners"]);
+        let options = OpenOptions { open_external: true, contributed_openers, open_to_side: at(2)["openToSide"] == true, open_in_modal: at(2)["openInModal"] == true, ..OpenOptions::default() };
         Outcome::Pending(self.open_link(target, options, window, cx))
     }
 
@@ -143,12 +146,14 @@ impl Workbench {
 
     /// `$registerUriOpener`.
     pub(crate) fn register_uri_opener(&mut self, args: &[Value]) -> Outcome {
-        let id = args[0].as_str().unwrap_or_default().to_owned();
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let id = at(0).as_str().unwrap_or_default().to_owned();
         if self.urls.openers.iter().any(|opener| opener.id == id) {
             return Outcome::Ready(Err(error_value(&format!("Opener with id '{id}' already registered"))));
         }
-        let schemes = args[1].as_array().into_iter().flatten().filter_map(|scheme| scheme.as_str().map(str::to_owned)).collect();
-        let label = args[3].as_str().unwrap_or_default().to_owned();
+        let schemes = at(1).as_array().into_iter().flatten().filter_map(|scheme| scheme.as_str().map(str::to_owned)).collect();
+        let label = at(3).as_str().unwrap_or_default().to_owned();
         self.urls.openers.push(UriOpener { id, schemes, label });
         Outcome::done()
     }

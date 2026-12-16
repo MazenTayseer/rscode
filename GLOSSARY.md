@@ -107,7 +107,7 @@ _Avoid_: marketplace, registry, source
 ### Checking a change
 
 **Studio**:
-The build machine. Every build, test and GUI run happens there, not on a laptop.
+The shared Mac Studio used for builds, tests and GUI runs. Local builds and non-GUI tests work without Studio access.
 _Avoid_: CI, server, remote
 
 **Lane**:

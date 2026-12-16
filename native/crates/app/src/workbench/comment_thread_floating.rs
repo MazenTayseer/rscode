@@ -1447,6 +1447,7 @@ impl Workbench {
             }))
             // `_onMouseWheel`: a wheel the comments don't take scrolls the editor; the widget moves with the code.
             .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| workbench.editor_wheel(event, window, cx)))
+            .on_pinch(self.editor_pinch(widget.model_id, cx))
             .child(head)
             .child(body)
             .children(self.floating_sashes(key, floating, cx));

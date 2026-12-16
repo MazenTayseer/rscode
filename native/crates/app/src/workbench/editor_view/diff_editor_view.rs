@@ -943,6 +943,7 @@ impl Workbench {
             .relative()
             .when_some(background, |ruler, background| ruler.bg(background))
             .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| workbench.editor_wheel(event, window, cx)))
+            .on_pinch(self.editor_pinch(modified.model_id, cx))
             .child(
                 canvas(
                     // edgeScrollbar.ts: at the window's edge the ruler hands the modified editor's scrollbar a press.

@@ -463,3 +463,31 @@ fn an_empty_tree_shown_before_its_drop_controller_accepts_drops(cx: &mut TestApp
         assert!(args[3].is_null());
     }
 }
+
+/// viewsExtensionPoint.ts descriptor validation.
+#[test]
+fn view_registration_messages_follow_the_display_language_pack() {
+    use super::validate_view_descriptors;
+
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/api/browser/viewsExtensionPoint": {
+            "ViewContainerDoesnotExist": "Unbekannter Container: {0}",
+            "requirearray": "Array erwartet",
+            "requirestring": "{0} fehlt",
+            "optstring": "{0} muss eine Zeichenfolge sein",
+            "optenum": "{0} muss einer dieser Werte sein: {1}",
+        },
+    }));
+    let extension = exthost::scan::ScannedExtension {
+        id: "test.translated-views".into(),
+        location: "/x".into(),
+        description: json!({ "contributes": { "views": { "missing": [{ "id": "test.translated", "name": "Test" }] } } }).into(),
+    };
+    let views = super::contributed_views(&[extension]);
+    assert_eq!(views[0].container, "explorer");
+    assert_eq!(crate::perf::messages("test.translated-views"), [(crate::notifications::Severity::Warning, "Unbekannter Container: missing".to_owned())]);
+    assert_eq!(validate_view_descriptors(&json!({})).unwrap_err(), "Array erwartet");
+    assert_eq!(validate_view_descriptors(&json!([{}])).unwrap_err(), "id fehlt");
+    assert_eq!(validate_view_descriptors(&json!([{"id":"a","name":"A","when":true}])).unwrap_err(), "when muss eine Zeichenfolge sein");
+    assert_eq!(validate_view_descriptors(&json!([{"id":"a","name":"A","visibility":"other"}])).unwrap_err(), "visibility muss einer dieser Werte sein: visible, hidden, collapsed");
+}

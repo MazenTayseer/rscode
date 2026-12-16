@@ -8,8 +8,13 @@ pub fn parse(content: &str) -> Result<Value, String> {
     let start = content.find("<plist").ok_or("no <plist> element")?;
     parser.pos = start;
     parser.skip_tag();
-    parser.value()
+    parser.value(0)
 }
+
+/// vscode-textmate's plist.ts is iterative with a heap stack, so it never grows the native call stack; this parser
+/// recurses, so it caps nesting to keep a deeply nested grammar or theme from overflowing the stack and aborting the
+/// process. 128 matches serde_json's recursion limit, which already guards the sibling .json grammar path (#818).
+const MAX_DEPTH: usize = 128;
 
 struct Parser<'a> {
     text: &'a str,
@@ -58,7 +63,10 @@ impl<'a> Parser<'a> {
         Ok(text)
     }
 
-    fn value(&mut self) -> Result<Value, String> {
+    fn value(&mut self, depth: usize) -> Result<Value, String> {
+        if depth > MAX_DEPTH {
+            return Err(format!("plist nesting deeper than {MAX_DEPTH}"));
+        }
         let tag = self.peek_tag()?;
         let empty = self.self_closing();
         self.skip_tag();
@@ -77,7 +85,7 @@ impl<'a> Parser<'a> {
                     }
                     self.skip_tag();
                     let key = self.text_until("</key>")?;
-                    map.insert(key, self.value()?);
+                    map.insert(key, self.value(depth + 1)?);
                 }
                 Value::Object(map)
             }
@@ -85,7 +93,7 @@ impl<'a> Parser<'a> {
             "array" => {
                 let mut items = Vec::new();
                 while self.peek_tag()? != "/array" {
-                    items.push(self.value()?);
+                    items.push(self.value(depth + 1)?);
                 }
                 self.skip_tag();
                 Value::Array(items)
@@ -146,5 +154,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(value, serde_json::json!({ "name": "a <b> &", "list": [true, 3, {}] }));
+    }
+
+    #[test]
+    fn nesting_past_the_cap_is_a_recoverable_error_not_a_stack_overflow() {
+        // A grammar or theme with deeply nested <array> elements must not grow the native stack without bound (#818).
+        let depth = super::MAX_DEPTH + 50;
+        let plist = format!("<plist version=\"1.0\">{}{}</plist>", "<array>".repeat(depth), "</array>".repeat(depth));
+        assert!(super::parse(&plist).is_err());
     }
 }

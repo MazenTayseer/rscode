@@ -105,7 +105,8 @@ impl Workbench {
     pub(in crate::workbench) fn drop_files_on_text(&mut self, line: usize, visible: f32, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if !window.modifiers().shift {
             self.paste_edits.drop_target = None;
-            return cx.notify();
+            // GPUI consumes the drag at the first matching on_drop, so the group cannot receive it again.
+            return self.drop_external_paths(paths, self.editor_group_id(), window, cx);
         }
         cx.stop_propagation();
         let position = self.position_at(line, visible);

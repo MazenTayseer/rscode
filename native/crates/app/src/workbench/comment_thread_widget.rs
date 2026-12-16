@@ -412,9 +412,11 @@ impl Workbench {
         let mut context = self.key_context(window);
         let reply = self.comment_form(controller, thread.handle, None);
         context.insert("commentIsEmpty".into(), json!(reply.is_none_or(|form| self.form_text(form).is_empty())));
-        let controller = self.comments.controllers.iter().find(|candidate| candidate.handle == controller);
-        if let Some(value) = controller.and_then(|controller| controller.context_value.as_ref()) {
-            context.insert("commentController".into(), json!(value));
+        // mainThreadComments.ts: MainThreadCommentController.contextValue returns the registered id.
+        if let Some(controller) = self.comments.controllers.iter().find(|candidate| candidate.handle == controller)
+            && !controller.id.is_empty()
+        {
+            context.insert("commentController".into(), json!(controller.id));
         }
         if let Some(value) = &thread.context_value {
             context.insert("commentThread".into(), json!(value));
@@ -588,7 +590,7 @@ impl Workbench {
         for action in menu_actions(&self.menus, MenuId::CommentThreadTitle, &context) {
             let MenuAction::Command { id, title, enabled: true, .. } = action else { continue };
             let marshalled = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread_handle });
-            actions.push(self.command_button(&id, title, vec![marshalled], icon_color, cx).ml(px(4.)).into_any_element());
+            actions.push(self.command_button(&id, title, vec![marshalled], icon_color, cx).debug_selector(move || format!("comment-thread-action-{id}")).ml(px(4.)).into_any_element());
         }
         let empty = thread.comments.is_empty();
         let collapse_icon = if empty { "trash" } else if floating { "close" } else { "chevron-up" };

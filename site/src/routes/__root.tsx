@@ -10,12 +10,6 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "RSCode: Visual Studio Code, rebuilt in Rust" },
-      {
-        name: "description",
-        content:
-          "VS Code rebuilt as a native app in Rust on GPUI. Same look, keyboard, settings and extensions, measured against VS Code and Zed.",
-      },
       { name: "color-scheme", content: "light dark" },
     ],
     links: [

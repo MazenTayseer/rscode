@@ -210,6 +210,49 @@ fn the_window_is_edited_while_a_file_in_another_group_is_dirty(cx: &mut TestAppC
     assert!(edited);
 }
 
+fn pending_close(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext, PathBuf) {
+    let (workbench, cx, dir) = open(cx, r#"{ "window.dialogStyle": "custom" }"#);
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        drop(workbench.close_editors(vec![0], window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    (workbench, cx, dir)
+}
+
+#[gpui::test]
+fn answering_a_close_prompt_after_the_tab_is_gone_leaves_its_replacement_open(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = pending_close(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.close(0);
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        workbench.close_custom_dialog(1, cx); // Don't Save for a.txt
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert_eq!(workbench.editors.editors[0].document().name(), "b.txt");
+    });
+}
+
+#[gpui::test]
+fn save_on_close_follows_a_tab_moved_while_the_prompt_is_open(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = pending_close(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        workbench.editors.move_editor(0, 1);
+        workbench.close_custom_dialog(0, cx); // Save a.txt at its new index
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert_eq!(workbench.editors.editors[0].document().name(), "b.txt");
+    });
+}
+
 #[gpui::test]
 fn localized_dialogs_keep_button_indices_and_user_text(cx: &mut TestAppContext) {
     use crate::workbench::opener::{OpenOptions, Target};

@@ -6,22 +6,22 @@ import { Icon } from "./icon";
 import wallpaperDark from "./images/wallpaper-dark.webp";
 import wallpaperLight from "./images/wallpaper-light.webp";
 
-// README.md "Benchmark": opening the VS Code 1.148.0 source, median of 5 runs.
+// RSCode 1.151.0.1 release notes, opening the VS Code 1.151.0 source, median of 5 runs.
 const benchmark = [
   {
     name: "Ready (CPU settled)",
     rows: [
-      ["RSCode", 1.9, "1.9 s"],
-      ["VS Code", 12.6, "12.6 s"],
-      ["Zed", 2.7, "2.7 s"],
+      ["RSCode", 1.68, "1.68 s"],
+      ["VS Code", 11.91, "11.91 s"],
+      ["Zed", 2.28, "2.28 s"],
     ],
   },
   {
     name: "Peak memory",
     rows: [
-      ["RSCode", 199, "199 MiB"],
-      ["VS Code", 1153, "1153 MiB"],
-      ["Zed", 326, "326 MiB"],
+      ["RSCode", 244, "244 MiB"],
+      ["VS Code", 1230, "1230 MiB"],
+      ["Zed", 187, "187 MiB"],
     ],
   },
 ] as const;
@@ -117,7 +117,7 @@ function Benchmark() {
       className={`absolute right-[26px] bottom-[26px] w-[300px] overflow-hidden rounded-[14px] border-[0.5px] border-panel-line bg-panel text-[13px] text-panel-fg shadow-[0_20px_50px_rgb(0_0_0/0.22),0_2px_6px_rgb(0_0_0/0.08)] backdrop-blur-2xl backdrop-saturate-[1.8] max-sm:hidden ${run ? "motion-safe:animate-panel" : ""}`}
     >
       <p className="px-[15px] pt-[13px] text-[15px] font-semibold">Opening the VS Code source</p>
-      <p className="px-[15px] text-[11.5px] text-panel-muted">21,627 files, median of 5 runs</p>
+      <p className="px-[15px] text-[11.5px] text-panel-muted">VS Code 1.151.0, median of 5 runs</p>
       <div key={run}>
         {benchmark.map((metric) => (
           <dl key={metric.name} className="px-[15px] pt-[6px] pb-2">
@@ -146,7 +146,7 @@ function Benchmark() {
       </div>
       <p className="flex justify-between border-t-[0.5px] border-panel-line px-[15px] py-2 text-panel-muted">
         <a
-          href="https://github.com/rokartur/rscode#benchmark"
+          href="https://github.com/rokartur/rscode/releases/tag/v1.151.0.1"
           className="transition-colors duration-150 hover:text-panel-fg"
         >
           How it was measured

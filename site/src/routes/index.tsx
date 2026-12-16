@@ -2,13 +2,22 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import mark from "../../../port/assets/icon.png";
 import { Desktop } from "../desktop";
+import { Footer } from "../footer";
 import { Icon, RustMark } from "../icon";
+import { pageHead } from "../seo";
 
-export const Route = createFileRoute("/")({ component: Page });
+export const Route = createFileRoute("/")({
+  head: () =>
+    pageHead(
+      "/",
+      "RSCode: Visual Studio Code, Rebuilt in Rust",
+      "Download RSCode, a native Rust and GPUI code editor for macOS, Linux and Windows. Keep your VS Code settings, keyboard shortcuts and extensions.",
+    ),
+  component: Page,
+});
 
 const repo = "https://github.com/rokartur/rscode";
 const latest = `${repo}/releases/latest`;
-// Windows ships as a pre-release, which /releases/latest skips.
 // Each icon has its own move while the pointer is on its button.
 const platforms = [
   {
@@ -29,18 +38,10 @@ const platforms = [
     os: "windows",
     name: "Windows",
     icon: "windows",
-    href: `${repo}/releases`,
+    href: latest,
     hover: "group-hover/download:motion-safe:animate-pop",
   },
 ] as const;
-const links = [
-  ["Benchmark", `${repo}#benchmark`],
-  ["Coverage", `${repo}#coverage`],
-  ["Releases", `${repo}/releases`],
-  ["Feedback", `${repo}/issues`],
-  ["GitHub", repo],
-] as const;
-
 const rise = "motion-safe:animate-rise motion-reduce:animate-fade";
 
 function Page() {
@@ -72,7 +73,7 @@ function Page() {
           >
             Your VS Code extensions, settings and shortcuts, in a native app that opens in{" "}
             <b className="font-medium text-fg">under a second</b> and uses{" "}
-            <b className="font-medium text-fg">a sixth of the memory</b>.
+            <b className="font-medium text-fg">a fifth of the peak memory</b>.
           </p>
           <p className={`${rise} mt-8 flex flex-wrap gap-2.5 [animation-delay:180ms]`}>
             {platforms.map((platform) => (
@@ -82,7 +83,10 @@ function Page() {
           <p
             className={`${rise} mt-4 text-xs/[1.35] tracking-[0.005em] text-subtle [animation-delay:240ms]`}
           >
-            Free and open source, Apache-2.0. Extensions from Open VSX.
+            <a href={`${repo}#download`} className="text-fg/70 underline-offset-3 hover:underline">
+              Terminal commands
+            </a>{" "}
+            · Free and open source, Apache-2.0. Extensions from Open VSX.
           </p>
         </section>
 
@@ -95,7 +99,7 @@ function Page() {
           </p>
           <p>
             Same look, keyboard, mouse, settings and extension API, checked part by part against the
-            upstream source: 442 of 442 covered parts match VS Code 1:1. AI features, Microsoft
+            upstream source: 411 of 442 covered parts match VS Code 1:1. AI features, Microsoft
             services, telemetry and remote are left out on purpose.
           </p>
           <p>
@@ -105,19 +109,7 @@ function Page() {
         </section>
       </main>
 
-      <footer className="mt-[52px] ml-(--indent) text-[13px]/[1.35] tracking-[-0.01em] text-link">
-        <nav className="flex flex-wrap gap-5">
-          <span>RSCode</span>
-          {links.map(([name, href]) => (
-            <a key={name} href={href} className="transition-colors duration-150 hover:text-fg">
-              {name}
-            </a>
-          ))}
-        </nav>
-        <p className="mt-3.5 text-xs">
-          Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.
-        </p>
-      </footer>
+      <Footer />
     </div>
   );
 }

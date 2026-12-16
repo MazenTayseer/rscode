@@ -39,9 +39,9 @@ body:
       description: Pick the release shown in Help > About.
       options:
         # release-options:start
-        - "1.150.0.1 - latest"
+        - "1.151.0.1 - latest"
+        - "1.150.0.1"
         - "1.148.0.4-insider"
-        - "1.148.0.4"
         # release-options:end
         - Other / not listed
     validations:

@@ -388,6 +388,33 @@ fn set_default_log_level_writes_argv(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// developerActions.ts `ConfigureRuntimeArgumentsAction`: the palette lists it, and it opens argv.json pinned, made with
+/// the default content when it is missing and never overwritten.
+#[gpui::test]
+fn configure_runtime_arguments_opens_argv(cx: &mut TestAppContext) {
+    const COMMAND: &str = "workbench.action.configureRuntimeArguments";
+    let (workbench, cx, _receiver, dir) = open(cx);
+    let argv = dir.join("home/argv.json");
+    workbench.update(cx, |workbench, _| workbench.output.argv_file = argv.clone());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.commands.get(COMMAND).is_some()), "the palette hides a command that is not registered");
+
+    run(&workbench, cx, COMMAND);
+    let content = std::fs::read_to_string(&argv).unwrap();
+    let mut errors = Vec::new();
+    assert_eq!(config::json::parse(&content, &mut errors, config::json::ParseOptions::default()), Some(json!({})));
+    assert!(errors.is_empty(), "{errors:?}");
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().expect("argv.json is open");
+        assert_eq!(editor.document().path, argv);
+        assert!(!editor.preview, "pinned");
+    });
+
+    std::fs::write(&argv, "{ \"locale\": \"pl\" }").unwrap();
+    run(&workbench, cx, COMMAND);
+    assert_eq!(std::fs::read_to_string(&argv).unwrap(), "{ \"locale\": \"pl\" }", "an existing file is kept");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// output.contribution.ts Export Logs... and Import Log... in the view title's "...": picked channels go to a file,
 /// several as a compound log that does not stay registered; imported log files become a shown user channel.
 #[gpui::test]

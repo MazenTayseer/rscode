@@ -35,7 +35,7 @@ Undo is one service for the window (`app/src/undo_redo.rs`). A model pushes its 
 ## Tokens and colors
 
 - Syntax tokens come from the `textmate` crate: `textmate/src/grammar.rs::Grammar` tokenizes a line from the state at the end of the line before.
-- `app/src/syntax.rs::Tokenization` keeps the tokens per line. Lines are tokenized as far as the view reads them, and the rest in the background, as upstream's `textModelTokens.ts`. After an edit, a line keeps its old tokens until it is tokenized again.
+- `app/src/syntax.rs::Tokenization` keeps the tokens per line. Lines are tokenized as far as the view reads them, and the rest in the background, as upstream's `textModelTokens.ts`. An edit clears the affected lines’ tokens because their old byte offsets may fall inside a UTF-8 character in the new text.
 - Semantic tokens from extensions are in `app/src/semantic_tokens.rs`.
 - Bracket pair colors and matching are in `app/src/brackets`.
 - A token's color comes from the theme: `textmate/src/theme.rs::Theme` resolves scopes to styles, and `app/src/theme.rs` loads the theme file with upstream's color defaults.

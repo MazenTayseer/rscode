@@ -40,7 +40,7 @@ fn command<'a>(menubar: &'a Menubar, menu: &str, id: &str) -> &'a MenuAction {
 
 /// The Preferences menu is a top-level menu on macOS only, for the app menu; elsewhere it is in File.
 fn main_menu_titles() -> Vec<&'static str> {
-    let mut titles = vec!["File", "Edit", "Selection", "View", "Go", "Terminal", "Help"];
+    let mut titles = vec!["File", "Edit", "Selection", "View", "Go", "Run", "Terminal", "Help"];
     if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) {
         titles.push("Preferences");
     }
@@ -82,6 +82,20 @@ fn menus_follow_the_reference_order_and_enablement(cx: &mut TestAppContext) {
     let (_, edit) = menubar.menus.iter().find(|(title, _)| title == "Edit").unwrap();
     assert_eq!(edit.iter().filter(|action| **action == MenuAction::Separator).count(), 4);
     assert!(enabled(command(&menubar, "Edit", "editor.action.commentLine")));
+
+    // With no debugger installed, discovery is still available from Run.
+    assert!(enabled(command(&menubar, "Run", "debug.installAdditionalDebuggers")));
+    let (_, actions) = menubar.menus.iter().find(|(title, _)| title == "Run").unwrap();
+    assert_eq!(actions.len(), 1);
+
+    workbench.update(cx, |workbench, _| {
+        workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution: json!({}), extension_id: "a.node".into() });
+    });
+    let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+    assert!(enabled(command(&menubar, "Run", "workbench.action.debug.start")));
+    assert!(enabled(command(&menubar, "Run", "workbench.action.debug.run")));
+    assert!(!enabled(command(&menubar, "Run", "workbench.action.debug.stop")));
+    assert!(!enabled(command(&menubar, "Run", "workbench.action.debug.stepInto")));
 }
 
 /// terminalMenus.ts: the Terminal menu lists the commands the port has.
@@ -135,7 +149,7 @@ fn native_menus_show_keybindings_as_key_equivalents_or_in_the_label(cx: &mut Tes
     let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
     let (menus, key_equivalents) = cx.update(|_, cx| native_menus(&menubar, cx));
     let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
-    assert_eq!(names, ["RSCode", "File", "Edit", "Selection", "View", "Go", "Terminal", "Window", "Help"]);
+    assert_eq!(names, ["RSCode", "File", "Edit", "Selection", "View", "Go", "Run", "Terminal", "Window", "Help"]);
     let MenuItem::Action { name, .. } = &menus[0].items[0] else { panic!("About first") };
     assert_eq!(name.as_ref(), "About RSCode");
     let names: Vec<&str> = menus[0].items.iter().filter_map(|item| match item {
@@ -303,6 +317,8 @@ fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, 
         cx.set_global(profiles);
         let mut workbench = Workbench::new(theme, app_root.clone(), workspace, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.set_user_data_profiles(profile, cx);
+        // The reference captures have a debugger, but no active debug session.
+        workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution: json!({}), extension_id: "a.node".into() });
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"));
         if let Some(file) = file {
             workbench.open_file(file.to_path_buf(), true, window, cx);

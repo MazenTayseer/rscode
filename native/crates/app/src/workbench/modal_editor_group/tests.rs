@@ -80,6 +80,24 @@ fn use_modal_off_opens_keybindings_json_in_the_active_group(cx: &mut TestAppCont
     });
 }
 
+/// preferencesEditorInput.ts `SettingsEditor2Input` is not a working copy: Ctrl+S in the Settings editor saves
+/// nothing and shows no error, instead of writing `vscode-settings:/settingseditor` to a provider that does not
+/// exist (#850).
+#[gpui::test]
+fn saving_the_settings_editor_is_a_no_op(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.openSettings2", vec![], window, cx)));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.files.save", vec![], window, cx)));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.notifications.model.items.is_empty(), "saving the Settings editor shows no ENOPRO error");
+    });
+}
+
 /// preferencesService.ts `openGlobalKeybindingSettings(true)` with `workbench.settings.openDefaultKeybindings`: the
 /// default keybindings in the active group, keybindings.json in a group added to its right, not in the modal group.
 #[gpui::test]
