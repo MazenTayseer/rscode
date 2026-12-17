@@ -205,21 +205,28 @@ fn a_debugged_extension_host_start_attaches_its_session(cx: &mut TestAppContext)
 
 /// `open_window_or_log` for a test: an empty workbench window with the request's files.
 pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::App) {
+    open_request_window_in(request, None, cx).unwrap();
+}
+
+/// `open_window_in` for a test: the empty workbench in `reuse` when given.
+pub(crate) fn open_request_window_in(request: crate::WindowRequest, reuse: Option<gpui::AnyWindowHandle>, cx: &mut gpui::App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let opened = cx.open_window_sync(gpui::WindowOptions::default(), |window, cx| {
-        cx.new(|cx| {
-            let mut workbench = Workbench::new(theme, app_root, request.workspace, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.open_command_line_files(request.files, None, window, cx);
-            workbench.extension_development = request.development.is_some();
-            workbench.development = request.development;
-            workbench.extension_host_debug = request.host_debug;
-            // main.rs `open_window` resolves the window's profile from it.
-            workbench.cli_profile = request.profile;
-            workbench
-        })
-    });
-    opened.unwrap();
+    let build = |window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| {
+        let mut workbench = Workbench::new(theme, app_root, request.workspace, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.open_command_line_files(request.files, None, window, cx);
+        workbench.extension_development = request.development.is_some();
+        workbench.development = request.development;
+        workbench.extension_host_debug = request.host_debug;
+        // main.rs `open_window` resolves the window's profile from it.
+        workbench.cli_profile = request.profile;
+        workbench
+    };
+    if let Some(reuse) = reuse {
+        reuse.update(cx, |_, window, cx| _ = window.replace_root(cx, build))?;
+        return reuse.downcast::<Workbench>().ok_or_else(|| anyhow::anyhow!("not a workbench window"));
+    }
+    cx.open_window_sync(gpui::WindowOptions::default(), |window, cx| cx.new(|cx| build(window, cx)))
 }
 
 /// windowActions.ts `BaseSwitchWindow`: each window with its close button, the next window active, and a row's
@@ -323,6 +330,39 @@ fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
             .unwrap();
         cx.run_until_parked();
         assert!(cx.did_quit(), "closing the last window normally still quits on Linux and Windows");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// rscode#1067: a folder opens in the same window, which keeps its bounds and full screen.
+#[gpui::test]
+fn opening_a_folder_loads_it_in_the_same_window(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-same-window-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for full_screen in [false, true] {
+        let (workbench, window) = empty_window(cx);
+        if full_screen {
+            window.update(cx, |_, window, _| window.toggle_fullscreen()).unwrap();
+            cx.run_until_parked();
+        }
+        let bounds = window.update(cx, |_, window, _| window.bounds()).unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                workbench.update(cx, |workbench, cx| {
+                    workbench.open_window(vec![crate::workbench::workspace_actions::Openable::Workspace(dir.clone())], None, false, window, cx);
+                });
+            })
+            .unwrap();
+        let old = workbench.downgrade();
+        drop(workbench);
+        cx.run_until_parked();
+        assert!(old.upgrade().is_none(), "the old workbench goes, which ends its session");
+        assert_eq!(cx.update(|cx| cx.windows()), [window]);
+        let reloaded = window.downcast::<Workbench>().unwrap().update(cx, |workbench, window, _| (workbench.workspace_location(), window.bounds(), window.is_fullscreen())).unwrap();
+        assert_eq!(reloaded, (Some(dir.clone()), bounds, full_screen));
+        window.update(cx, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -8,7 +8,7 @@ use config::workspace::Workspace;
 use exthost::HostShutdown;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use futures::channel::oneshot;
-use gpui::{App, Context, Window, WindowHandle};
+use gpui::{App, Context, Styled, Window, WindowHandle};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel};
 #[cfg(target_os = "macos")]
@@ -32,6 +32,15 @@ use crate::{CliProfile, WindowRequest};
 struct RelaunchesInFlight(usize);
 
 impl gpui::Global for RelaunchesInFlight {}
+
+/// The root of the window `relaunch_with` reuses while the next workbench loads.
+struct Backdrop(gpui::Rgba);
+
+impl gpui::Render for Backdrop {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        gpui::div().size_full().bg(self.0)
+    }
+}
 
 impl Workbench {
     pub(super) fn register_host_commands(&mut self) {
@@ -152,16 +161,24 @@ impl Workbench {
             workbench.remove_auxiliary_windows(cx);
             cx.default_global::<RelaunchesInFlight>().0 += 1;
             cx.set_quit_mode(gpui::QuitMode::Explicit);
-            window.remove_window();
+            // Reused, as the reference reloads its BrowserWindow: it keeps its bounds and full screen (rscode#1067).
+            let reused = window.window_handle();
+            window.replace_root(cx, |_, _| Backdrop(workbench.color("editor.background")));
             cx.spawn(async move |_, cx| {
+                // The last frame holds the old workbench, and a hidden window draws no new one by itself.
+                let _ = cx.update(|cx| reused.update(cx, |_, window, cx| window.draw(cx).clear(cx)));
                 if let Some(ended) = ended {
                     let _ = ended.await;
                 }
                 let _ = cx.update(|cx| {
                     #[cfg(not(test))]
-                    open_window_or_log(request, cx);
+                    let opened = crate::open_window_in(request, Some(reused), cx);
                     #[cfg(test)]
-                    tests::open_request_window(request, cx);
+                    let opened = tests::open_request_window_in(request, Some(reused), cx);
+                    if let Err(error) = opened {
+                        eprintln!("[windows] opening a window: {error:#}");
+                        let _ = reused.update(cx, |_, window, _| window.remove_window());
+                    }
                     let in_flight = cx.default_global::<RelaunchesInFlight>();
                     in_flight.0 -= 1;
                     if in_flight.0 == 0 {
