@@ -434,7 +434,7 @@ pub fn recent_openable(entry: &Value) -> Openable {
     }
 }
 
-/// `toQuickPick`: the label split into name and parent path, and the entry's button.
+/// `toQuickPick`: the label split into name and parent path, the icon of the entry's kind and its button.
 fn recent_pick(entry: &Value, handle: i64, current: Option<&Path>) -> Item {
     let path = recently_opened::path(entry).expect("picks are `file` entries");
     let kind = recently_opened::kind(entry);
@@ -456,7 +456,9 @@ fn recent_pick(entry: &Value, handle: i64, current: Option<&Path>) -> Item {
         handle,
         label: name,
         description: Some(parent),
-        file_icon: (kind == Some(RecentKind::File)).then_some(path),
+        folder_icon: kind == Some(RecentKind::Folder),
+        root_folder_icon: kind == Some(RecentKind::Workspace),
+        file_icon: Some(path),
         buttons: vec![button],
         ..Item::default()
     }
