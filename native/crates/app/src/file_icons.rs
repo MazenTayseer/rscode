@@ -282,8 +282,8 @@ impl Associations {
 
 /// getIconClasses.ts `fileIconDirectoryRegex`: the last segment and the one before it, if any.
 fn name_and_parent(path: &str) -> (&str, Option<&str>) {
-    match path.rsplit_once('/') {
-        Some((dir, name)) => (name, dir.rsplit('/').next().filter(|parent| !parent.is_empty())),
+    match path.rsplit_once(std::path::is_separator) {
+        Some((dir, name)) => (name, dir.rsplit(std::path::is_separator).next().filter(|parent| !parent.is_empty())),
         None => (path, None),
     }
 }
@@ -486,9 +486,10 @@ mod tests {
             file_names: map(&[("package.json", "_json"), ("app/package.json", "_app_json")]),
             file_extensions: map(&[("ts", "_ts"), ("test/ts", "_test_ts")]),
             folder_names: map(&[("src", "_src"), ("packages/src", "_pkg_src")]),
+            root_folder_names: map(&[("src", "_root_src")]),
             ..Default::default()
         };
-        let definitions = ["_json", "_app_json", "_ts", "_test_ts", "_src", "_pkg_src"]
+        let definitions = ["_json", "_app_json", "_ts", "_test_ts", "_src", "_pkg_src", "_root_src"]
             .into_iter()
             .map(|id| (id.to_string(), IconDefinition { outline: None, image: None, mask: None, color: None }))
             .collect();
@@ -501,5 +502,12 @@ mod tests {
         let folder = |path, is_root| theme.folder_definition_id(FolderIcon { path: Path::new(path), is_root, expanded: false }, ThemeKind::Dark);
         assert_eq!(folder("/w/packages/src", false), Some("_pkg_src"));
         assert_eq!(folder("/w/src", false), Some("_src"));
+        assert_eq!(folder("/w/src", true), Some("_root_src"));
+        #[cfg(windows)]
+        {
+            assert_eq!(folder(r"C:\w\packages\src", false), Some("_pkg_src"));
+            assert_eq!(folder(r"C:\w\src", true), Some("_root_src"));
+            assert_eq!(theme.definition_id(r"c:\w\app\package.json", "json", ThemeKind::Dark), Some("_app_json"));
+        }
     }
 }
