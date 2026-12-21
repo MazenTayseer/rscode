@@ -175,6 +175,53 @@ fn quit_the_only_window((workbench, cx, dir): (gpui::Entity<Workbench>, &mut Vis
     dir
 }
 
+#[gpui::test]
+fn quitting_asks_a_workbench_that_loaded_during_another_windows_prompt(cx: &mut TestAppContext) {
+    const SETTINGS: &str = r#"{ "files.hotExit": "off", "window.dialogStyle": "custom" }"#;
+    let (first, vcx, first_dir) = open(cx, SETTINGS);
+    let first_window = vcx.update(|window, _| window.window_handle());
+    drop(first);
+    let (second, vcx, second_dir) = open(cx, SETTINGS);
+    let dialogs = |workbench: &gpui::Entity<Workbench>, cx: &TestAppContext| workbench.read_with(cx, |workbench, _| workbench.dialogs.len());
+    let current = |cx: &mut TestAppContext| cx.update(|cx| first_window.downcast::<Workbench>().unwrap().entity(cx).unwrap());
+    second.update_in(vcx, |_, window, cx| cx.spawn_in(window, async move |_, cx| _ = quit_all_windows(cx).await).detach());
+    vcx.run_until_parked();
+    let first = current(cx);
+    assert_eq!(dialogs(&first, cx), 1, "the first window asks");
+    first.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx)); // Don't Save
+    cx.run_until_parked();
+    assert_eq!(dialogs(&second, cx), 1, "then the second one");
+
+    let replacement_dir = first_dir.clone();
+    cx.update(|cx| {
+        super::super::host::replace_workbench(first_window, false, cx, |window, cx| {
+            let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+            let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+            let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), replacement_dir.join("User"), None)));
+            let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.open_file(replacement_dir.join("a.txt"), true, window, cx);
+            workbench
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let replacement = current(cx);
+    assert_ne!(replacement.entity_id(), first.entity_id());
+    first_window.update(cx, |_, window, cx| replacement.update(cx, |workbench, cx| _ = workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx))).unwrap();
+    cx.run_until_parked();
+
+    second.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx)); // Don't Save
+    cx.run_until_parked();
+    assert!(!cx.did_quit(), "the quit waits on the workbench that loaded meanwhile");
+    assert_eq!(dialogs(&replacement, cx), 1, "which asks about its own file");
+    replacement.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx)); // Cancel
+    cx.run_until_parked();
+    assert!(!cx.did_quit(), "and vetoes the quit");
+    for dir in [first_dir, second_dir] {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// The app state the windows state saving reads, with `dir` as the user data folder.
 fn use_app_state(dir: &Path, cx: &mut VisualTestContext) {
     std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();

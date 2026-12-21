@@ -68,6 +68,14 @@ impl CommandLine {
         self.folder_uris.extend(removed);
     }
 
+    /// Drops the folders to add or remove; true when there were any.
+    pub fn take_folder_edits(&mut self) -> bool {
+        let added = std::mem::take(&mut self.folders_to_add);
+        let removed = std::mem::take(&mut self.folders_to_remove);
+        let removed_uris = std::mem::take(&mut self.folder_uris_to_remove);
+        !(added.is_empty() && removed.is_empty() && removed_uris.is_empty())
+    }
+
     /// The paths relative to `cwd`; with `--goto` each one's `:line:column` is cut off first. A path that does not
     /// exist is a file to create (`ignoreFileNotFound`).
     pub fn from_args(args: &ParsedArgs, cwd: &Path) -> CommandLine {

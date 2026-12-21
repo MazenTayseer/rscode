@@ -3,7 +3,7 @@
 //! then the "Do you want to save" confirm), the Quit menu's `confirmBeforeQuit` (menubar.ts), then the shutdown.
 
 use futures::channel::oneshot;
-use gpui::{App, AsyncApp, AsyncWindowContext, Context, PromptLevel, WeakEntity, Window, WindowHandle};
+use gpui::{App, AsyncApp, AsyncWindowContext, Context, EntityId, PromptLevel, WeakEntity, Window, WindowHandle};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -207,23 +207,36 @@ impl Workbench {
     }
 }
 
+/// Set once no window vetoed the quit: a workbench that loads later could not veto it.
+pub(super) struct AppQuitting;
+
+impl gpui::Global for AppQuitting {}
+
+/// The windows with a loaded workbench, oldest first, and its id: a reused window keeps its handle.
+fn loaded_workbenches(cx: &App) -> Vec<(WindowHandle<Workbench>, EntityId)> {
+    let mut windows: Vec<_> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| Some((handle, handle.entity(cx).ok()?.entity_id()))).collect();
+    windows.sort_by_key(|(handle, _)| handle.window_id().as_u64());
+    windows
+}
+
 /// lifecycleMainService.ts `quit`: every window's `onBeforeShutdown` for quit in turn; the app quits unless one vetoes.
 /// True when the app quits.
 pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
-    let windows = cx.update(|_, cx| {
-        let mut windows: Vec<WindowHandle<Workbench>> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).collect();
-        windows.sort_by_key(|handle| handle.window_id().as_u64());
-        windows
-    });
-    let windows = windows.unwrap_or_default();
-    for handle in &windows {
+    // Read again after each veto: a window may have loaded another workbench meanwhile.
+    let mut checked = Vec::new();
+    while let Some((handle, workbench)) = AsyncApp::update(cx, |cx| loaded_workbenches(cx).into_iter().find(|(_, workbench)| !checked.contains(workbench))) {
+        checked.push(workbench);
         let Ok(veto) = handle.update(cx, |workbench, window, cx| workbench.veto_shutdown(ShutdownReason::Quit, window, cx)) else { continue };
         if veto.await.unwrap_or(true) {
             return false;
         }
     }
     // Only after every veto has cleared, drain all hosts in parallel before removing their windows.
-    let drains = windows.into_iter().filter_map(|handle| handle.update(cx, |workbench, _, cx| workbench.drain_extension_locks(cx)).ok()).collect::<Vec<_>>();
+    let windows = AsyncApp::update(cx, |cx| {
+        cx.set_global(AppQuitting);
+        loaded_workbenches(cx)
+    });
+    let drains = windows.into_iter().filter_map(|(handle, _)| handle.update(cx, |workbench, _, cx| workbench.drain_extension_locks(cx)).ok()).collect::<Vec<_>>();
     futures::future::join_all(drains).await;
     // An app update, not `cx.update`: a window update checks this window out, and `handle.update` of it fails.
     AsyncApp::update(cx, |cx| {

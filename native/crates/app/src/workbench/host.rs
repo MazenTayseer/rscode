@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::command_line::{CommandLine, FileToOpen, FilesToOpen};
-use super::lifecycle::ShutdownReason;
+use super::lifecycle::{AppQuitting, ShutdownReason};
 use super::workspace_actions::{OpenConfig, Openable};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
@@ -180,6 +180,25 @@ impl Workbench {
             // The window keeps its size, place and frame: the new workbench takes this one's title bar style.
             let request = WindowRequest { workspace, backup_folder, profile, files, development, host_debug, no_recent_entry, native_title_bar: Some(workbench.native_title_bar), ..WindowRequest::default() };
             let activate = reason == ShutdownReason::Load;
+            let wait_marker = request.files.wait_marker.clone();
+            let delete_wait_marker = move || {
+                if let Some(marker) = &wait_marker {
+                    let _ = std::fs::remove_file(marker);
+                }
+            };
+            let window_id = window.window_handle().window_id();
+            let delete_on_close = delete_wait_marker.clone();
+            let closed = cx.on_window_closed(move |_, id| {
+                if id == window_id {
+                    delete_on_close();
+                }
+            });
+            let delete_on_quit = delete_wait_marker.clone();
+            // Not `cx.on_app_quit`, which ends with this workbench.
+            let quitting = App::on_app_quit(cx, move |_| {
+                delete_on_quit();
+                async {}
+            });
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
@@ -199,8 +218,9 @@ impl Workbench {
                     let _ = ended.await;
                 }
                 let _ = cx.update(|cx| {
-                    // Closed meanwhile: nothing loads.
-                    if !cx.windows().contains(&handle) {
+                    // Closed or quitting meanwhile: nothing loads.
+                    if !cx.windows().contains(&handle) || cx.has_global::<AppQuitting>() {
+                        delete_wait_marker();
                         return;
                     }
                     #[cfg(not(test))]
@@ -214,6 +234,7 @@ impl Workbench {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
                 });
+                drop((closed, quitting));
             })
             .detach();
         });
@@ -341,6 +362,21 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     let profile = CliProfile::from_args(&args, launched_from_cli);
     let mut command_line = CommandLine::from_args(&parsed, &cwd);
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
+    // A window on its `RelaunchSplash` takes no request, and `--add` or `--remove` must not edit another one instead.
+    let loading = last_active.is_some_and(|handle| handle.read(cx).is_err());
+    let last_active = last_active.filter(|_| !loading);
+    let edits_refused = loading && command_line.take_folder_edits();
+    if edits_refused {
+        eprintln!("[windows] `--add` and `--remove` are ignored: the window is loading");
+    }
+    let nothing_left = command_line.workspaces.is_empty() && command_line.folder_uris.is_empty() && command_line.files.is_empty();
+    if cx.has_global::<AppQuitting>() || (edits_refused && nothing_left) {
+        eprintln!("[windows] the command line opens nothing");
+        if let Some(marker) = &command_line.files.wait_marker {
+            let _ = std::fs::remove_file(marker);
+        }
+        return;
+    }
     // Without a window to remove from, `--remove` folders open (windowsMainService.ts `doOpen`).
     if last_active.is_none() {
         command_line.without_window();
