@@ -37,9 +37,9 @@ struct RelaunchSplash {
 }
 
 impl RelaunchSplash {
-    /// Deletes the `--wait` markers no workbench took.
+    /// Refuses the `--wait` of the files no workbench took.
     fn end_waits(&mut self) {
-        self.request.iter_mut().map(|request| &mut request.files).chain(&mut self.files).for_each(FilesToOpen::delete_wait_marker);
+        self.request.iter_mut().map(|request| &mut request.files).chain(&mut self.files).for_each(FilesToOpen::refuse_wait);
     }
 }
 
@@ -243,7 +243,7 @@ impl Workbench {
                         // As `open_window_or_log`; the window closes, so the last one quits the app on Linux and Windows.
                         eprintln!("[windows] loading a window: {error:#}");
                         for marker in markers {
-                            let _ = std::fs::remove_file(marker);
+                            super::command_line::refuse_wait(&marker);
                         }
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                         return;
@@ -372,11 +372,15 @@ impl Workbench {
 /// `on` or `--new-window`. With paths, windowsMainService.ts `open`: `--add` folders join the last active window, `--remove` folders leave it,
 /// files open in the window whose folder holds them (`findWindowOnFile`), else there, folders and workspaces in new windows unless `--reuse-window`,
 /// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window. `from_dock` is the
-/// `DOCK` context of Finder and the Dock, where files open in a new window too.
-pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, launched_from_cli: bool, cx: &mut App) {
+/// `DOCK` context of Finder and the Dock, where files open in a new window too. False when it refuses the command line:
+/// nothing opens, and its `--wait` marker stays with the instance that sent it (main.rs).
+pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, launched_from_cli: bool, cx: &mut App) -> bool {
     let parsed = match crate::argv::parse_and_validate(&args[1..]) {
         Ok((parsed, _)) => parsed,
-        Err(error) => return eprintln!("[windows] {error}"),
+        Err(error) => {
+            eprintln!("[windows] {error}");
+            return false;
+        }
     };
     let profile = CliProfile::from_args(&args, launched_from_cli);
     let mut command_line = CommandLine::from_args(&parsed, &cwd);
@@ -391,8 +395,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     let nothing_left = command_line.workspaces.is_empty() && command_line.folder_uris.is_empty() && command_line.files.is_empty();
     if cx.has_global::<AppQuitting>() || (edits_refused && nothing_left) {
         eprintln!("[windows] the command line opens nothing");
-        command_line.files.delete_wait_marker();
-        return;
+        return false;
     }
     // Without a window to remove from, `--remove` folders open (windowsMainService.ts `doOpen`).
     if last_active.is_none() {
@@ -417,7 +420,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), ..WindowRequest::default() }, cx);
     }
     if parsed.positional.is_empty() && (!folder_uris.is_empty() || (removed_in_window && files.wait_marker.is_none())) {
-        return;
+        return true;
     }
     if parsed.positional.is_empty() {
         let in_new_window = new_window || profile.is_forced() || (!reuse_window && setting("window.openWithoutArgumentsInNewWindow", cx).is_none_or(|value| value == "on"));
@@ -429,7 +432,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
             })),
             None => open_command_line_window(None, files, profile, cx),
         }
-        return;
+        return true;
     }
     if !folders_to_add.is_empty()
         && let Some(handle) = last_active
@@ -468,7 +471,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
             None => open_command_line_window(Some(path), files.take().unwrap_or_default(), profile.clone(), cx),
         }
     }
-    let Some(files) = files else { return };
+    let Some(files) = files else { return true };
     let file_to_check = files.open.first().map(|file| file.path.as_path()).or(files.diff.first().map(PathBuf::as_path)).or(files.merge.first().map(PathBuf::as_path));
     let window_on_file = file_to_check.and_then(|file| find_window_on_file(file, cx));
     match window_on_file.or(last_active).filter(|_| !files_in_new_window) {
@@ -478,6 +481,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         })),
         None => open_command_line_window(None, files, profile, cx),
     }
+    true
 }
 
 /// windowsFinder.ts `findWindowOnFile`: the first workspace window with a folder that holds the file, else the single
@@ -542,10 +546,11 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
     });
 }
 
-/// A new window with `request`, none once the app quits: its workbench could not veto the quit.
-fn open_requested_window(mut request: WindowRequest, cx: &mut App) {
+/// A new window with `request`, none once the app quits: its workbench could not veto the quit. Every window the running
+/// app opens goes through here.
+pub(crate) fn open_requested_window(mut request: WindowRequest, cx: &mut App) {
     if cx.has_global::<AppQuitting>() {
-        request.files.delete_wait_marker();
+        request.files.refuse_wait();
         return;
     }
     #[cfg(not(test))]

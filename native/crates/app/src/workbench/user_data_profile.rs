@@ -400,13 +400,7 @@ impl Workbench {
 /// `hostService.openWindow({ forceProfile, forceTempProfile })`: an empty window of this process on the profile.
 pub(super) fn open_profile_window(profile: CliProfile, cx: &mut App) {
     let request = WindowRequest { profile, ..WindowRequest::default() };
-    #[cfg(not(test))]
-    cx.defer(move |cx| crate::open_window_or_log(request, cx));
-    // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
-    #[cfg(test)]
-    cx.defer(move |cx| {
-        tests::open_window(request, cx);
-    });
+    cx.defer(move |cx| super::host::open_requested_window(request, cx));
 }
 
 /// `onDidChangeProfiles` in every window.

@@ -143,7 +143,16 @@ pub fn main(process_args: Vec<String>, working_dir: &Path, app_root: &Path) -> i
         println!("{}", argv::build_stdin_message(executable, false));
     }
     if parsed.flag("wait") {
-        wait_until_deleted(wait_marker.as_deref(), &mut child);
+        let completed = wait_until_deleted(wait_marker.as_deref(), &mut child);
+        if !completed {
+            eprintln!("{executable} did not open the files to wait for.");
+            // Port decision: upstream deletes the piped text here too; no editor showed it, so all of it stays on disk.
+            if let (Some(reader), Some(path)) = (stdin_reader, &stdin_file) {
+                let _ = reader.join();
+                eprintln!("The text from stdin is in: {}", path.display());
+            }
+            return 1;
+        }
         if let Some(path) = &stdin_file {
             let _ = std::fs::remove_file(path);
         }
@@ -197,16 +206,16 @@ fn spawn_app(argv: &[String], shows_output: bool) -> std::io::Result<std::proces
     command.spawn()
 }
 
-/// cli.ts `--wait`: until the marker is deleted (pfs.ts `whenDeleted`, checked each second) or the launch failed.
-fn wait_until_deleted(marker: Option<&Path>, child: &mut std::process::Child) {
+/// cli.ts `--wait`: true once the marker is deleted (pfs.ts `whenDeleted`, checked each second), false when the launch
+/// failed or was refused (command_line.rs `refuse_wait`).
+fn wait_until_deleted(marker: Option<&Path>, child: &mut std::process::Child) -> bool {
+    let Some(marker) = marker else { return true };
     loop {
-        if let Ok(Some(status)) = child.try_wait()
-            && !status.success()
-        {
-            return;
-        }
-        if marker.is_none_or(|marker| !marker.exists()) {
-            return;
+        let failed = child.try_wait().is_ok_and(|status| status.is_some_and(|status| !status.success()));
+        let Ok(metadata) = marker.metadata() else { return true };
+        if failed || metadata.len() > 0 {
+            let _ = std::fs::remove_file(marker);
+            return false;
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -480,6 +489,21 @@ mod tests {
         super::copy_stdin(&[b'G', 0xFC, b'n'][..], file, "iso88591");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Gün");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_tells_a_refused_or_failed_launch_from_a_completed_one() {
+        let marker = std::env::temp_dir().join(format!("rscode-cli-wait-{}", std::process::id()));
+        let wait = |program: &str| super::wait_until_deleted(Some(&marker), &mut std::process::Command::new(program).spawn().unwrap());
+        assert!(wait("true"), "the marker is deleted");
+        std::fs::write(&marker, "").unwrap();
+        assert!(!wait("false"), "the launch failed");
+        assert!(!marker.exists(), "the CLI deletes its marker");
+        std::fs::write(&marker, "").unwrap();
+        crate::workbench::command_line::refuse_wait(&marker);
+        assert!(!wait("true"), "the launch was refused");
+        assert!(!marker.exists(), "the CLI deletes its marker");
     }
 
     #[test]

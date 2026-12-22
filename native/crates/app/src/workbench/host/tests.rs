@@ -6,7 +6,7 @@ use config::service::Settings;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use exthost::scan::scan_extension;
 use exthost::session::ForwardedRequest;
-use gpui::{AppContext, TestAppContext, VisualTestContext};
+use gpui::{AppContext, BorrowAppContext, TestAppContext, VisualTestContext};
 use serde_json::json;
 
 use crate::debug::session::Session;
@@ -15,6 +15,7 @@ use crate::languages::Languages;
 use crate::quick_input::Event;
 use crate::theme::load_theme;
 use crate::uri::Uri;
+use crate::user_data_profile::UserDataProfilesService;
 use crate::windows_state::WindowState;
 use crate::workbench::Workbench;
 
@@ -228,6 +229,10 @@ fn build_request_workbench(request: crate::WindowRequest, window: &mut gpui::Win
     workbench.development = request.development;
     workbench.extension_host_debug = request.host_debug;
     // main.rs `open_window` resolves the window's profile from it.
+    if cx.has_global::<UserDataProfilesService>() {
+        let profile = cx.update_global(|service: &mut UserDataProfilesService, _| service.resolve(None, request.profile.name.as_deref(), request.profile.temp, false));
+        workbench.set_user_data_profiles(profile, cx);
+    }
     workbench.cli_profile = request.profile;
     workbench
 }
@@ -469,6 +474,11 @@ fn a_folder_opened_in_a_full_screen_window_keeps_it_in_full_screen(cx: &mut Test
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Whether the `--wait` of `marker` was refused.
+fn refused(marker: &Path) -> bool {
+    std::fs::read_to_string(marker).is_ok_and(|text| text == "refused")
+}
+
 /// A window on its splash until the returned sender answers, with the scratch dir and the `--wait` marker.
 fn window_waiting_to_load(name: &str, cx: &mut TestAppContext) -> (gpui::AnyWindowHandle, futures::channel::oneshot::Sender<()>, PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("rscode-{name}-{}", std::process::id()));
@@ -489,25 +499,25 @@ fn window_waiting_to_load(name: &str, cx: &mut TestAppContext) -> (gpui::AnyWind
 }
 
 #[gpui::test]
-fn closing_a_window_before_its_folder_loads_deletes_the_wait_marker(cx: &mut TestAppContext) {
+fn closing_a_window_before_its_folder_loads_refuses_the_wait(cx: &mut TestAppContext) {
     let (window, ended, dir, marker) = window_waiting_to_load("close-before-load", cx);
     assert!(marker.exists());
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
-    assert!(!marker.exists(), "the wait ends before the old session does");
+    assert!(refused(&marker), "the wait ends before the old session does");
     std::fs::write(&marker, "").unwrap();
     ended.send(()).unwrap();
     cx.run_until_parked();
     assert!(cx.windows().is_empty(), "the folder does not load");
-    assert!(marker.exists(), "a file made at the path later is not deleted");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "", "a file made at the path later is left alone");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
-fn quitting_before_the_folder_loads_deletes_the_wait_marker(cx: &mut TestAppContext) {
+fn quitting_before_the_folder_loads_refuses_the_wait(cx: &mut TestAppContext) {
     let (_, ended, dir, marker) = window_waiting_to_load("quit-before-load", cx);
     assert!(marker.exists());
     cx.quit();
-    assert!(!marker.exists());
+    assert!(refused(&marker));
     drop(ended);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -548,7 +558,7 @@ fn no_folder_loads_while_the_app_quits(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let handle = window.downcast::<Workbench>().unwrap();
     assert!(cx.update(|cx| handle.read(cx).is_err()), "the folder does not load");
-    assert!(!marker.exists());
+    assert!(refused(&marker));
     assert!(!cx.did_quit());
     drain.reply.unwrap().send(Ok(serde_json::Value::Null)).unwrap();
     cx.run_until_parked();
@@ -558,10 +568,21 @@ fn no_folder_loads_while_the_app_quits(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn no_window_opens_while_the_app_quits(cx: &mut TestAppContext) {
+    let data = crate::workbench::user_data_profile::tests::profiles_service("window-while-quitting", cx);
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    cx.update(|cx| cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: data.clone(), app_root: data.clone(), builtins: Vec::new(), user_extensions_folder: data.join("extensions"), shared_storage }));
     let (workbench, window, drain) = quit_waiting_for_a_host(cx);
-    window.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| _ = workbench.execute_command("workbench.action.newWindow", vec![], window, cx))).unwrap();
-    cx.run_until_parked();
-    assert_eq!(cx.windows(), [window]);
+    let mut opened = Vec::new();
+    for command in ["workbench.action.newWindow", "workbench.profiles.actions.createTemporaryProfile", "workbench.action.duplicateWorkspaceInNewWindow"] {
+        let before = cx.windows().len();
+        window.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| _ = workbench.execute_command(command, vec![], window, cx))).unwrap();
+        cx.run_until_parked();
+        if cx.windows().len() > before {
+            opened.push(command);
+        }
+    }
+    assert_eq!(opened, [""; 0]);
+    std::fs::remove_dir_all(data).unwrap();
     drain.reply.unwrap().send(Ok(serde_json::Value::Null)).unwrap();
     cx.run_until_parked();
     assert!(cx.did_quit());
@@ -621,7 +642,7 @@ fn closing_a_window_before_it_loads_ends_every_wait_on_it(cx: &mut TestAppContex
     cx.run_until_parked();
     assert!(marker.exists() && second_marker.exists());
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
-    assert!(!marker.exists() && !second_marker.exists());
+    assert!(refused(&marker) && refused(&second_marker));
     drop(ended);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -673,12 +694,12 @@ fn adding_a_folder_during_a_load_leaves_other_workspaces_alone(cx: &mut TestAppC
     let marker = dir.join("add-marker");
     std::fs::write(&marker, "").unwrap();
     let args = ["", "--add", "--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "added"].map(String::from).to_vec();
-    cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx));
+    assert!(!cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx)), "it is refused");
     cx.run_until_parked();
     let handles: Vec<_> = workbenches(cx).into_iter().filter(|handle| handle.window_id() != window.window_id()).collect();
     assert_eq!(handles.len(), 1, "no window opens for it");
     assert_eq!(cx.update(|cx| handles[0].read(cx).unwrap().workspace().cloned()), Some(other));
-    assert!(!marker.exists());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "", "the marker is the refused launch's own to change");
     drop(ended);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -718,10 +739,10 @@ fn a_command_line_opens_nothing_while_the_app_quits(cx: &mut TestAppContext) {
     let (_, window) = empty_window(cx);
     cx.update(|cx| cx.set_global(crate::workbench::lifecycle::AppQuitting));
     let args = ["", "--new-window", "--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "project"].map(String::from).to_vec();
-    cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx));
+    assert!(!cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx)), "it is refused");
     cx.run_until_parked();
     assert_eq!(cx.windows(), [window]);
-    assert!(!marker.exists());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "", "the marker is the refused launch's own to change");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

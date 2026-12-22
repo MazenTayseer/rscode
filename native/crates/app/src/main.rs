@@ -246,8 +246,16 @@ fn main() -> anyhow::Result<()> {
         diagnostics::print_status(&socket);
         return Ok(());
     }
-    if launch::send_to_running_instance(&socket, &args, &working_dir) {
-        return Ok(());
+    match launch::send_to_running_instance(&socket, &args, &working_dir) {
+        Some(true) => return Ok(()),
+        Some(false) => {
+            // This launch's own marker: the running instance does not touch the marker of a command line it refuses.
+            if let Some(marker) = argv::parse_and_validate(&args[1..]).ok().and_then(|(parsed, _)| workbench::command_line::wait_marker(&parsed)) {
+                workbench::command_line::refuse_wait(&marker);
+            }
+            anyhow::bail!("the running instance is loading a window or quitting and opened nothing");
+        }
+        None => {}
     }
     let launches = launch::listen(&socket);
     #[cfg(unix)]
@@ -277,6 +285,10 @@ fn main() -> anyhow::Result<()> {
         }
         Err(error) => anyhow::bail!(error),
     };
+    let extensions_folder = parsed.non_empty_string("extensions-dir").map_or_else(|| portable::extensions_folder(&user_data), PathBuf::from);
+    // Before the command line: its paths and `--wait` marker may be on an allowed UNC host.
+    #[cfg(windows)]
+    configure_unc_access(&user_data, &extensions_folder);
     let positional = &parsed.positional;
     // windowsMainService.ts keeps the path as given (no realpath), so /var stays /var on macOS; a file path alone
     // opens an empty window with the file.
@@ -299,9 +311,6 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/willLoadExtensions");
     let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
-    let extensions_folder = parsed.non_empty_string("extensions-dir").map_or_else(|| portable::extensions_folder(&user_data), PathBuf::from);
-    #[cfg(windows)]
-    configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
     std::fs::create_dir_all(&extensions_folder)?;
     UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;
@@ -325,7 +334,7 @@ fn main() -> anyhow::Result<()> {
     // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
     application.on_reopen(|cx| {
         if cx.windows().is_empty() {
-            open_window_or_log(WindowRequest::default(), cx);
+            workbench::host::open_requested_window(WindowRequest::default(), cx);
         }
     });
     // app.ts `open-url` and `open-file`: the bundle's CFBundleURLTypes route `code-oss://` urls here, its

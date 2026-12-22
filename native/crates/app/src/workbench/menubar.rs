@@ -93,7 +93,8 @@ pub fn install(cx: &mut App) {
             match menu_window(cx) {
                 Some(window) => update_menu_window(window, cx, |workbench, window, cx| workbench.run_menu_command(&id, window, cx)),
                 None if id == "workbench.action.quit" => cx.quit(),
-                None if id == "workbench.action.newWindow" => crate::open_window_or_log(crate::WindowRequest::default(), cx),
+                None if id == "workbench.action.newWindow" => super::host::open_requested_window(crate::WindowRequest::default(), cx),
+                None if cx.has_global::<super::lifecycle::AppQuitting>() => {}
                 None => {
                     let Ok(window) = crate::open_window(crate::WindowRequest::default(), cx) else { return };
                     let _ = window.update(cx, |workbench, window, cx| workbench.run_menu_command(&id, window, cx));

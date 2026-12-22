@@ -19,7 +19,7 @@ use crate::commands::Outcome;
 use crate::dialog;
 use crate::file_dialog::FileDialog;
 use crate::quick_input::{Entry, Item, Kind, QuickInput, path_label};
-use crate::{WindowRequest, open_window_or_log};
+use crate::WindowRequest;
 
 /// `IWorkspaceFolderCreationData`: a folder and the name it shows under.
 pub type FolderToAdd = (WorkspaceFolder, Option<String>);
@@ -445,7 +445,7 @@ impl Workbench {
             self.notify_error(error);
         }
         let request = WindowRequest { workspace: Some(Workspace::open(file)), ..WindowRequest::default() };
-        cx.defer(move |cx| open_window_or_log(request, cx));
+        cx.defer(move |cx| super::host::open_requested_window(request, cx));
     }
 
     /// `doCopyWorkspaceSettings`: the workspace values of the registered settings whose scope `keep` takes.

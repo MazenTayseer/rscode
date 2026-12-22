@@ -109,7 +109,7 @@ pub(crate) fn open_system_url(url: String, cx: &mut gpui::App) {
             window.activate_window();
             workbench.open_protocol_url(&url, window, cx);
         })),
-        None => crate::open_window_or_log(crate::WindowRequest { open_url: Some(url), ..crate::WindowRequest::default() }, cx),
+        None => super::host::open_requested_window(crate::WindowRequest { open_url: Some(url), ..crate::WindowRequest::default() }, cx),
     }
 }
 

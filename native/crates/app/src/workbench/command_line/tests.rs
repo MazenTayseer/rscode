@@ -69,6 +69,26 @@ fn a_wait_marker_on_a_refused_unc_host_is_left_out() {
     files::unc::restrict_unc_access_on_this_thread(None);
 }
 
+/// The path comes from the command line of another process.
+#[cfg(unix)]
+#[test]
+fn refusing_a_wait_changes_only_an_empty_marker_file() {
+    let dir = std::env::temp_dir().join(format!("rscode-refuse-wait-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let [marker, document, link, target, missing] = ["marker", "document", "link", "target", "missing"].map(|name| dir.join(name));
+    std::fs::write(&document, "text").unwrap();
+    for empty in [&marker, &target] {
+        std::fs::write(empty, "").unwrap();
+    }
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    for path in [&marker, &document, &link, &missing] {
+        super::refuse_wait(path);
+    }
+    assert_eq!([&marker, &document, &target].map(|path| std::fs::read_to_string(path).unwrap_or_default()), ["refused", "text", ""]);
+    assert!(link.is_symlink() && !missing.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// windowsMainService.ts `onUNCHostNotAllowed`: Cancel opens nothing, Learn More asks again, Allow opens the path.
 #[cfg(unix)]
 #[gpui::test]

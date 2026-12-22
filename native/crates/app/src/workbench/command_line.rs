@@ -1,6 +1,7 @@
 //! The command line's paths for a window: windowsMainService.ts `open` with the CLI's `--diff`, `--merge`, `--add`, `--remove`,
 //! `--goto` and `--wait`, and window.ts `onOpenFiles` and `trackClosedWaitFiles` for the editors they open.
 
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use gpui::{Context, Window};
@@ -34,10 +35,10 @@ impl FilesToOpen {
         self.open.is_empty() && self.diff.is_empty() && self.merge.is_empty()
     }
 
-    /// Ends the `--wait` of files no window takes.
-    pub fn delete_wait_marker(&mut self) {
+    /// Ends the `--wait` of files no workbench took.
+    pub fn refuse_wait(&mut self) {
         if let Some(marker) = self.wait_marker.take() {
-            let _ = std::fs::remove_file(marker);
+            refuse_wait(&marker);
         }
     }
 
@@ -45,6 +46,27 @@ impl FilesToOpen {
     fn paths_to_wait_for(&self) -> Vec<PathBuf> {
         let merge_result = self.merge.get(3).cloned();
         self.diff.iter().cloned().chain(merge_result).chain(self.open.iter().map(|file| file.path.clone())).collect()
+    }
+}
+
+/// Port decision: tells the waiting CLI that nothing opened, where a deleted marker says that the wait completed. The CLI
+/// deletes its marker itself (cli.rs `wait_until_deleted`). Only an empty regular file, as the CLI makes it, is written.
+pub(crate) fn refuse_wait(marker: &Path) {
+    if std::fs::symlink_metadata(marker).is_ok_and(|marker| marker.is_file() && marker.len() == 0) {
+        let _ = std::fs::OpenOptions::new().write(true).open(marker).and_then(|mut marker| marker.write_all(b"refused"));
+    }
+}
+
+/// `--waitMarkerFilePath` of a `--wait` command line.
+pub(crate) fn wait_marker(args: &ParsedArgs) -> Option<PathBuf> {
+    let marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from)?;
+    // Changing or deleting the marker would reach its host.
+    match files::unc::check_unc_access(&marker) {
+        Ok(()) => Some(marker),
+        Err(error) => {
+            eprintln!("[windows] Invalid path provided: {}, {error}", marker.display());
+            None
+        }
     }
 }
 
@@ -132,14 +154,7 @@ impl CommandLine {
                 _ => eprintln!("[windows] Invalid URI input string, scheme missing: {raw}"),
             }
         }
-        command_line.files.wait_marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from).filter(|marker| {
-            // Deleting the marker would reach its host.
-            let access = files::unc::check_unc_access(marker);
-            if let Err(error) = &access {
-                eprintln!("[windows] Invalid path provided: {}, {error}", marker.display());
-            }
-            access.is_ok()
-        });
+        command_line.files.wait_marker = wait_marker(args);
         command_line
     }
 }
