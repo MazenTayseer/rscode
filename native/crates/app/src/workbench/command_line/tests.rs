@@ -256,6 +256,68 @@ fn a_wait_whose_editors_all_fail_to_open_is_refused(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "refused");
 }
 
+#[test]
+fn a_wait_ends_as_complete_once_one_of_its_files_opened() {
+    use futures::FutureExt;
+    for (opened, left) in [(true, None), (false, Some("refused".to_owned()))] {
+        let marker = std::env::temp_dir().join(format!("rscode-wait-one-of-two-{opened}-{}", std::process::id()));
+        std::fs::write(&marker, "").unwrap();
+        let wait = super::Wait { marker: Some(marker.clone()), launch: None };
+        let opening = super::OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(false) };
+        let (_still_opening, pending) = futures::channel::oneshot::channel();
+        let other = if opened { Ok(serde_json::Value::Null) } else { Err(serde_json::Value::Null) };
+        assert!(opening.settle(vec![super::Outcome::Pending(pending), super::Outcome::Ready(other)]).now_or_never().is_none());
+        opening.end();
+        super::wait_for_refusals();
+        assert_eq!(std::fs::read_to_string(&marker).ok(), left);
+        let _ = std::fs::remove_file(&marker);
+    }
+}
+
+/// Opens two diffs with `--wait`, a first instance's and a second one's, and lets `end` run before their editors open.
+#[cfg(unix)]
+fn refused_while_opening(name: &str, cx: &mut TestAppContext, end: impl FnOnce(gpui::Entity<Workbench>, &mut VisualTestContext)) {
+    let (dir, workbench, cx) = workbench_in(name, cx);
+    let marker = dir.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    let first = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "--diff", "a.txt", "b.txt"], &dir);
+    let (answer, mut instance) = crate::launch::Answer::pair();
+    instance.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut second = first.files.clone();
+    second.wait.as_mut().unwrap().launch = Some(answer);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_command_line_files(first.files, None, window, cx);
+        workbench.open_command_line_files(second, None, window, cx);
+        assert_eq!(workbench.opening_waits.len(), 2);
+    });
+    end(workbench, cx);
+    cx.run_until_parked();
+    super::wait_for_refusals();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "refused");
+    let mut answered = String::new();
+    std::io::Read::read_to_string(&mut instance, &mut answered).unwrap();
+    assert_eq!(answered, "refused\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A close, a load in the window and a quit each call `delete_wait_markers`.
+#[cfg(unix)]
+#[gpui::test]
+fn a_window_that_ends_while_files_open_refuses_their_wait(cx: &mut TestAppContext) {
+    refused_while_opening("wait-opening", cx, |workbench, cx| workbench.update(cx, |workbench, _| workbench.delete_wait_markers()));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_workbench_released_while_files_open_refuses_their_wait(cx: &mut TestAppContext) {
+    refused_while_opening("wait-released", cx, |workbench, cx| {
+        let released = workbench.downgrade();
+        drop(workbench);
+        cx.update(|window, _| window.remove_window());
+        assert!(released.upgrade().is_none());
+    });
+}
+
 /// editor.ts `whenEditorClosed`: the first close of an editor of the file releases the wait, a move does not.
 #[gpui::test]
 fn the_wait_marker_is_deleted_when_one_of_two_editors_of_its_file_closes(cx: &mut TestAppContext) {

@@ -129,8 +129,10 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait
             let _ = reader.read_line(&mut answer);
         } else {
             // A running app from before `TAKEN`, as after an update (the socket is shared by all of 1.15x), answers `ok` and
-            // closes the connection at once. It deletes the marker once the files closed.
-            while marker.exists() {
+            // closes the connection at once. It deletes the marker once the files closed. A marker on a UNC host is not looked
+            // at, as the host may not be allowed: the CLI sees it go, and this process ends with that app.
+            let on_unc_host = files::unc::unc_access_error(&marker.to_string_lossy(), &[]).is_some();
+            while (on_unc_host || marker.exists()) && Stream::connect(socket).is_ok() {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
@@ -336,14 +338,16 @@ mod tests {
             answer.taken();
             instances.push((instance, answer));
         }
+        let (refused_first, _answer) = instances.pop().unwrap();
+        assert_eq!(refused_first.join().unwrap(), Some(false), "it ends while its connection is open");
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(instances.iter().map(|(instance, _)| instance.is_finished()).collect::<Vec<_>>(), [false, false, true]);
+        assert_eq!(instances.iter().map(|(instance, _)| instance.is_finished()).collect::<Vec<_>>(), [false, false]);
         instances[1].1.refused();
         let ended = instances.into_iter().map(|(instance, answer)| {
             drop(answer);
             instance.join().unwrap()
         });
-        assert_eq!(ended.collect::<Vec<_>>(), [Some(true), Some(false), Some(false)]);
+        assert_eq!(ended.collect::<Vec<_>>(), [Some(true), Some(false)]);
         #[cfg(unix)]
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -372,6 +376,35 @@ mod tests {
         assert_eq!(instance.join().unwrap(), (Some(true), false), "it waits until the older app deletes the marker");
         #[cfg(unix)]
         std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_on_an_older_running_app_ends_when_that_app_exits() {
+        let dir = std::env::temp_dir().join(format!("rscode-older-exit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (socket, marker) = (socket_path(&dir), dir.join("marker"));
+        // `//var/...` is on UNC host `var` to the check: that it is missing is not seen.
+        let on_unc_host = PathBuf::from(format!("/{}", dir.join("missing").display()));
+        std::fs::write(&marker, "").unwrap();
+        for marker in [&marker, &on_unc_host] {
+            let app = Listener::bind(&socket).unwrap();
+            let instance = std::thread::spawn({
+                let (socket, marker) = (socket.clone(), marker.clone());
+                move || send_to_running_instance(&socket, &[], Path::new("/tmp"), Some(&marker))
+            });
+            let (mut launch, _) = app.accept().unwrap();
+            BufReader::new(&launch).read_line(&mut String::new()).unwrap();
+            writeln!(launch, "ok").unwrap();
+            drop(launch);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!instance.is_finished(), "the app still runs: {}", marker.display());
+            drop(app);
+            assert_eq!(instance.join().unwrap(), Some(true));
+            std::fs::remove_file(&socket).unwrap();
+        }
+        assert!(marker.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

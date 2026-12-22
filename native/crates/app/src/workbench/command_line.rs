@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -75,7 +76,6 @@ pub(crate) fn write_refusal(marker: &Path) {
     }
 }
 
-/// The refusals still being written.
 static REFUSALS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
 /// Runs `write` on `thread`, as the marker may be on a share that does not answer; here when no thread starts.
@@ -97,7 +97,6 @@ pub(crate) fn wait_for_refusals() {
     wait_for_refusals_with(|| {});
 }
 
-/// `unfinished` runs each time a refusal is found unfinished.
 fn wait_for_refusals_with(mut unfinished: impl FnMut()) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while REFUSALS.lock().unwrap().iter().any(|refusal| !refusal.is_finished()) && Instant::now() < deadline {
@@ -301,6 +300,37 @@ pub(crate) fn sanitized(path: &Path) -> PathBuf {
     sanitize_file_path(path, &std::env::current_dir().unwrap_or_default())
 }
 
+/// A `--wait` until its editors opened or failed to, or its window went away.
+pub(crate) struct OpeningWait {
+    wait: std::cell::Cell<Option<Wait>>,
+    opened: std::cell::Cell<bool>,
+}
+
+impl OpeningWait {
+    /// Until each of `outcomes` settled. One that stays pending does not hide that another opened.
+    async fn settle(&self, outcomes: Vec<Outcome>) {
+        let settle = |outcome| async {
+            let opened = match outcome {
+                Outcome::Ready(result) => result.is_ok(),
+                Outcome::Pending(receiver) => matches!(receiver.await, Ok(Ok(_))),
+            };
+            if opened {
+                self.opened.set(true);
+            }
+        };
+        futures::future::join_all(outcomes.into_iter().map(settle)).await;
+    }
+
+    /// Complete when a file opened, else refused; nothing once it ended or its files are tracked.
+    fn end(&self) {
+        match self.wait.take() {
+            Some(wait) if self.opened.get() => wait.complete(),
+            Some(wait) => wait.refuse(),
+            None => {}
+        }
+    }
+}
+
 /// window.ts `trackClosedWaitFiles`: the marker is deleted once every waited path's editors closed and none is dirty.
 pub(crate) struct WaitFiles {
     wait: Wait,
@@ -345,23 +375,20 @@ impl Workbench {
         }
         let paths = files.paths_to_wait_for();
         let opened_plain_file = files.open.iter().any(|file| file.line.is_none());
+        let opening = Rc::new(OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(opened_plain_file) });
+        self.opening_waits.push(opening.clone());
         cx.spawn_in(window, async move |workbench, cx| {
-            let mut opened = opened_plain_file;
-            for outcome in outcomes {
-                opened |= match outcome {
-                    Outcome::Ready(result) => result.is_ok(),
-                    Outcome::Pending(receiver) => matches!(receiver.await, Ok(Ok(_))),
-                };
-            }
+            opening.settle(outcomes).await;
             let _ = workbench.update(cx, |workbench, _| {
-                // Port decision: window.ts deletes the marker here, which reports the wait as complete.
-                if !opened {
-                    wait.refuse();
-                    return;
+                workbench.opening_waits.retain(|other| !Rc::ptr_eq(other, &opening));
+                if opening.opened.get() && let Some(wait) = opening.wait.take() {
+                    workbench.wait_files.push(WaitFiles { wait, open: paths.clone(), paths });
+                    workbench.release_closed_wait_files();
                 }
-                workbench.wait_files.push(WaitFiles { wait, open: paths.clone(), paths });
-                workbench.release_closed_wait_files();
             });
+            // No editor opened, or the workbench is gone. Port decision: window.ts deletes the marker of a wait whose editors
+            // did not open, which reports it as complete.
+            opening.end();
         })
         .detach();
     }
@@ -408,8 +435,11 @@ impl Workbench {
     }
 
     /// windowsMainService.ts `handleWaitMarkerFile`: the window used for `--wait` closed, so every marker it holds is
-    /// deleted.
+    /// deleted. A wait whose files are all still opening is refused, as none showed.
     pub(super) fn delete_wait_markers(&mut self) {
+        for opening in std::mem::take(&mut self.opening_waits) {
+            opening.end();
+        }
         std::mem::take(&mut self.waits).into_iter().chain(std::mem::take(&mut self.wait_files).into_iter().map(|files| files.wait)).for_each(Wait::complete);
     }
 }

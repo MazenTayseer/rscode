@@ -573,7 +573,6 @@ fn request_location(request: &WindowRequest) -> Option<Uri> {
     request.workspace.as_ref().and_then(workspace_uri)
 }
 
-/// The URI of `workspace`'s file, else of its folder.
 fn workspace_uri(workspace: &Workspace) -> Option<Uri> {
     let folder = || workspace.folders.first().map(|folder| folder.local_path().map_or_else(|| folder.uri().clone(), location_uri));
     workspace.file.as_deref().map(location_uri).or_else(folder)
@@ -592,7 +591,6 @@ fn window_loading(location: &Uri, cx: &App) -> Option<WindowHandle<RelaunchSplas
     windows.find(|handle| handle.read(cx).is_ok_and(|splash| splash.request.as_ref().and_then(request_location).is_some_and(|loading| loading.is_equal_biased_ignore_path_case(location))))
 }
 
-/// Whether another window than `window` has `location` open or loads it.
 pub(super) fn open_in_another_window(location: &Path, window: &Window, cx: &App) -> bool {
     let location = location_uri(location);
     window_on(&location, Some(window.window_handle()), cx).is_some() || window_loading(&location, cx).is_some()
