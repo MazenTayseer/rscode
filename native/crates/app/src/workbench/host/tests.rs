@@ -494,9 +494,11 @@ fn closing_a_window_before_its_folder_loads_deletes_the_wait_marker(cx: &mut Tes
     assert!(marker.exists());
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
     assert!(!marker.exists(), "the wait ends before the old session does");
+    std::fs::write(&marker, "").unwrap();
     ended.send(()).unwrap();
     cx.run_until_parked();
     assert!(cx.windows().is_empty(), "the folder does not load");
+    assert!(marker.exists(), "a file made at the path later is not deleted");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -521,20 +523,27 @@ fn a_loaded_folder_keeps_the_wait_marker(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[gpui::test]
-fn no_folder_loads_while_the_app_quits(cx: &mut TestAppContext) {
-    let (window, ended, dir, marker) = window_waiting_to_load("load-while-quitting", cx);
+/// A quit no window vetoed, waiting for the host of a workbench of its own: that workbench, its window and the request
+/// whose answer ends the wait.
+fn quit_waiting_for_a_host(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyWindowHandle, crate::host_sync::HostMessage) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (sender, host) = std::sync::mpsc::channel();
-    let (other, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
     // An extension that holds a lock keeps the quit waiting for its host.
-    other.update_in(vcx, |workbench, window, cx| {
+    workbench.update_in(vcx, |workbench, window, cx| {
         drop(workbench.handle_extension_lock("$acquireExtensionLock", &[json!("held"), json!("ext")], cx));
         cx.spawn_in(window, async move |_, cx| _ = crate::workbench::lifecycle::quit_all_windows(cx).await).detach();
     });
     vcx.run_until_parked();
     let drain = host.try_iter().find(|message| message.method == "$drainExtensionLocks").expect("the quit waits for the host");
+    (workbench, vcx.update(|window, _| window.window_handle()), drain)
+}
+
+#[gpui::test]
+fn no_folder_loads_while_the_app_quits(cx: &mut TestAppContext) {
+    let (window, ended, dir, marker) = window_waiting_to_load("load-while-quitting", cx);
+    let (_other, _, drain) = quit_waiting_for_a_host(cx);
     ended.send(()).unwrap();
     cx.run_until_parked();
     let handle = window.downcast::<Workbench>().unwrap();
@@ -544,6 +553,96 @@ fn no_folder_loads_while_the_app_quits(cx: &mut TestAppContext) {
     drain.reply.unwrap().send(Ok(serde_json::Value::Null)).unwrap();
     cx.run_until_parked();
     assert!(cx.did_quit());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn no_window_opens_while_the_app_quits(cx: &mut TestAppContext) {
+    let (workbench, window, drain) = quit_waiting_for_a_host(cx);
+    window.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| _ = workbench.execute_command("workbench.action.newWindow", vec![], window, cx))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.windows(), [window]);
+    drain.reply.unwrap().send(Ok(serde_json::Value::Null)).unwrap();
+    cx.run_until_parked();
+    assert!(cx.did_quit());
+}
+
+/// Two workbenches on one folder would share its backups.
+#[gpui::test]
+fn a_command_line_for_the_loading_folder_waits_for_its_window(cx: &mut TestAppContext) {
+    let (window, ended, dir, marker) = window_waiting_to_load("same-folder-during-load", cx);
+    let second_marker = dir.join("second-marker");
+    std::fs::write(&second_marker, "").unwrap();
+    let args = ["", "--reuse-window", "--wait", "--waitMarkerFilePath", &second_marker.to_string_lossy(), "project"].map(String::from).to_vec();
+    cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows(), [window], "no second window opens on the folder");
+    ended.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.windows(), [window]);
+    let loaded = window.downcast::<Workbench>().unwrap();
+    assert_eq!(cx.update(|cx| loaded.read(cx).unwrap().wait_markers.clone()), [marker, second_marker.clone()]);
+    assert!(second_marker.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// windowsMainService.ts `handleWaitMarkerFile`: a request the window refuses still waits for it to close or load.
+#[gpui::test]
+fn a_wait_refused_while_another_load_asks_ends_with_that_load(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-refused-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    let markers = [dir.join("first"), dir.join("second")];
+    let (workbench, window) = empty_window(cx);
+    drop(workbench);
+    cx.update(|cx| {
+        for marker in &markers {
+            std::fs::write(marker, "").unwrap();
+            let args = ["", "--reuse-window", "--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "project"].map(String::from).to_vec();
+            super::start_open_window(args, dir.clone(), false, true, cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows(), [window]);
+    let loaded = window.downcast::<Workbench>().unwrap();
+    assert_eq!(cx.update(|cx| loaded.read(cx).unwrap().wait_markers.clone()), [markers[0].clone()]);
+    assert!(markers[0].exists(), "the request that loaded still waits");
+    assert!(!markers[1].exists(), "the refused one does not wait forever");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn closing_a_window_before_it_loads_ends_every_wait_on_it(cx: &mut TestAppContext) {
+    let (window, ended, dir, marker) = window_waiting_to_load("close-with-two-waits", cx);
+    let second_marker = dir.join("second-marker");
+    std::fs::write(&second_marker, "").unwrap();
+    let args = ["", "--wait", "--waitMarkerFilePath", &second_marker.to_string_lossy(), "project"].map(String::from).to_vec();
+    cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx));
+    cx.run_until_parked();
+    assert!(marker.exists() && second_marker.exists());
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    assert!(!marker.exists() && !second_marker.exists());
+    drop(ended);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn opening_the_folder_another_window_loads_keeps_this_window(cx: &mut TestAppContext) {
+    let (window, ended, dir, _) = window_waiting_to_load("open-loading-folder", cx);
+    let (other, other_window) = empty_window(cx);
+    other_window
+        .update(cx, |_, window, cx| {
+            other.update(cx, |workbench, cx| {
+                workbench.open_window(vec![crate::workbench::workspace_actions::Openable::Workspace(dir.join("project"))], None, false, window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    ended.send(()).unwrap();
+    cx.run_until_parked();
+    let location = |window: gpui::AnyWindowHandle, cx: &mut TestAppContext| cx.update(|cx| window.downcast::<Workbench>().unwrap().read(cx).unwrap().workspace_location());
+    assert_eq!((location(window, cx), location(other_window, cx)), (Some(dir.join("project")), None));
+    assert_eq!(cx.windows().len(), 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

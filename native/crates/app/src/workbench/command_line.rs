@@ -34,6 +34,13 @@ impl FilesToOpen {
         self.open.is_empty() && self.diff.is_empty() && self.merge.is_empty()
     }
 
+    /// Ends the `--wait` of files no window takes.
+    pub fn delete_wait_marker(&mut self) {
+        if let Some(marker) = self.wait_marker.take() {
+            let _ = std::fs::remove_file(marker);
+        }
+    }
+
     /// `filesToWait.paths`: the diffed files, the merge result and the opened files.
     fn paths_to_wait_for(&self) -> Vec<PathBuf> {
         let merge_result = self.merge.get(3).cloned();
@@ -125,7 +132,14 @@ impl CommandLine {
                 _ => eprintln!("[windows] Invalid URI input string, scheme missing: {raw}"),
             }
         }
-        command_line.files.wait_marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from);
+        command_line.files.wait_marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from).filter(|marker| {
+            // Deleting the marker would reach its host.
+            let access = files::unc::check_unc_access(marker);
+            if let Err(error) = &access {
+                eprintln!("[windows] Invalid path provided: {}, {error}", marker.display());
+            }
+            access.is_ok()
+        });
         command_line
     }
 }

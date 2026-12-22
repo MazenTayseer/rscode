@@ -282,7 +282,7 @@ impl Workbench {
                 if let Some(files) = files.take() {
                     self.open_command_line_files(files, None, window, cx);
                 }
-            } else if folder_in_new_window || super::host::window_on(&path, Some(window.window_handle()), cx).is_some() {
+            } else if folder_in_new_window || super::host::open_in_another_window(&path, window, cx) {
                 // `doOpen`: a window already on the workspace takes the files and comes to the front, even when this
                 // one would be reused.
                 super::host::open_window_request(Some(Openable::Workspace(path)), config.window_request(files.take().unwrap_or_default()), cx);

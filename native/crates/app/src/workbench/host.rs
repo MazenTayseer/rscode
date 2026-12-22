@@ -30,6 +30,24 @@ use crate::{CliProfile, WindowRequest};
 /// theme's editor background over the whole window. The window's root while its old extension host session ends.
 struct RelaunchSplash {
     background: gpui::Rgba,
+    /// What loads next, `None` once it does.
+    request: Option<WindowRequest>,
+    /// The files of later requests for the workspace that loads, opened in it after the request's own.
+    files: Vec<FilesToOpen>,
+}
+
+impl RelaunchSplash {
+    /// Deletes the `--wait` markers no workbench took.
+    fn end_waits(&mut self) {
+        self.request.iter_mut().map(|request| &mut request.files).chain(&mut self.files).for_each(FilesToOpen::delete_wait_marker);
+    }
+}
+
+/// The window closed or the app quit before the load.
+impl Drop for RelaunchSplash {
+    fn drop(&mut self) {
+        self.end_waits();
+    }
 }
 
 impl Render for RelaunchSplash {
@@ -157,6 +175,9 @@ impl Workbench {
     /// `relaunch` with `config`'s forced profile (`forceProfile`, `forceTempProfile`) and `noRecentEntry`.
     pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, workspace: Option<config::workspace::Workspace>, files: FilesToOpen, config: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let (forced_profile, no_recent_entry) = (config.profile.clone(), config.no_recent_entry);
+        // windowsMainService.ts `handleWaitMarkerFile`: until the vetoes clear, and after one, `--wait` waits for this
+        // workbench to close or load another.
+        self.wait_markers.extend(files.wait_marker.clone());
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
             let ended = workbench.lifecycle.session_ended.take();
             let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && workspace.is_none());
@@ -180,32 +201,15 @@ impl Workbench {
             // The window keeps its size, place and frame: the new workbench takes this one's title bar style.
             let request = WindowRequest { workspace, backup_folder, profile, files, development, host_debug, no_recent_entry, native_title_bar: Some(workbench.native_title_bar), ..WindowRequest::default() };
             let activate = reason == ShutdownReason::Load;
-            let wait_marker = request.files.wait_marker.clone();
-            let delete_wait_marker = move || {
-                if let Some(marker) = &wait_marker {
-                    let _ = std::fs::remove_file(marker);
-                }
-            };
-            let window_id = window.window_handle().window_id();
-            let delete_on_close = delete_wait_marker.clone();
-            let closed = cx.on_window_closed(move |_, id| {
-                if id == window_id {
-                    delete_on_close();
-                }
-            });
-            let delete_on_quit = delete_wait_marker.clone();
-            // Not `cx.on_app_quit`, which ends with this workbench.
-            let quitting = App::on_app_quit(cx, move |_| {
-                delete_on_quit();
-                async {}
-            });
             workbench.lifecycle.window_closed = true;
+            // The splash holds the request's own marker now.
+            workbench.wait_markers.retain(|marker| request.files.wait_marker.as_ref() != Some(marker));
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             // partsSplash.ts `background`: `editorBackground`, which every theme kind has a default for.
             let background = workbench.theme.opaque_on_workbench("editor.background").unwrap_or(gpui::rgb(0x000000));
             let handle = window.window_handle();
-            window.replace_root(cx, |_, _| RelaunchSplash { background });
+            let splash = window.replace_root(cx, |_, _| RelaunchSplash { background, request: Some(request), files: Vec::new() }).downgrade();
             cx.spawn(async move |_, cx| {
                 // This workbench's last frame holds it (its render closures, the platform input handler), and its
                 // session ends only once it is released (`watch_session_end`): a frame of the splash lets it go, drawn
@@ -218,11 +222,18 @@ impl Workbench {
                     let _ = ended.await;
                 }
                 let _ = cx.update(|cx| {
-                    // Closed or quitting meanwhile: nothing loads.
-                    if !cx.windows().contains(&handle) || cx.has_global::<AppQuitting>() {
-                        delete_wait_marker();
-                        return;
-                    }
+                    // Closed meanwhile: the splash is gone and nothing loads.
+                    let Some(splash) = splash.upgrade() else { return };
+                    let quitting = cx.has_global::<AppQuitting>();
+                    let (request, files) = splash.update(cx, |splash, _| {
+                        if quitting {
+                            splash.end_waits();
+                        }
+                        (splash.request.take(), std::mem::take(&mut splash.files))
+                    });
+                    drop(splash);
+                    let Some(request) = request.filter(|_| !quitting) else { return };
+                    let markers: Vec<PathBuf> = std::iter::once(&request.files).chain(&files).filter_map(|files| files.wait_marker.clone()).collect();
                     #[cfg(not(test))]
                     let loaded = crate::load_in_window(handle, request, activate, cx);
                     // main.rs `load_in_window` needs the app's extensions and an extension host; tests load a bare workbench.
@@ -231,10 +242,18 @@ impl Workbench {
                     if let Err(error) = loaded {
                         // As `open_window_or_log`; the window closes, so the last one quits the app on Linux and Windows.
                         eprintln!("[windows] loading a window: {error:#}");
+                        for marker in markers {
+                            let _ = std::fs::remove_file(marker);
+                        }
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        return;
                     }
+                    let _ = WindowHandle::<Workbench>::new(handle.window_id()).update(cx, |workbench, window, cx| {
+                        for files in files {
+                            workbench.open_command_line_files(files, None, window, cx);
+                        }
+                    });
                 });
-                drop((closed, quitting));
             })
             .detach();
         });
@@ -372,9 +391,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     let nothing_left = command_line.workspaces.is_empty() && command_line.folder_uris.is_empty() && command_line.files.is_empty();
     if cx.has_global::<AppQuitting>() || (edits_refused && nothing_left) {
         eprintln!("[windows] the command line opens nothing");
-        if let Some(marker) = &command_line.files.wait_marker {
-            let _ = std::fs::remove_file(marker);
-        }
+        command_line.files.delete_wait_marker();
         return;
     }
     // Without a window to remove from, `--remove` folders open (windowsMainService.ts `doOpen`).
@@ -442,7 +459,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     let mut files = Some(files).filter(|files| !files.is_empty() || files.wait_marker.is_some());
     for (index, path) in workspaces.into_iter().enumerate() {
         let reuse = index == 0 && !folder_in_new_window;
-        match last_active.filter(|_| reuse) {
+        match last_active.filter(|_| reuse && window_loading(&path, cx).is_none()) {
             Some(handle) => {
                 let files = files.take().unwrap_or_default();
                 let config = OpenConfig { profile: profile.clone(), ..OpenConfig::default() };
@@ -506,20 +523,55 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
         None => {}
     }
     cx.defer(move |cx| {
-        let location = request.workspace.as_ref().and_then(|workspace| workspace.file.clone().or_else(|| workspace.folders[0].local_path().map(|path| path.to_path_buf())));
+        let location = request_location(&request);
+        if let Some(handle) = location.as_deref().and_then(|location| window_loading(location, cx)) {
+            let _ = handle.update(cx, |splash, window, _| {
+                splash.files.push(request.files);
+                window.activate_window();
+            });
+            return;
+        }
         let existing = location.and_then(|location| window_on(&location, None, cx));
         match existing {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
                 workbench.open_command_line_files(request.files, None, window, cx);
                 window.activate_window();
             })),
-            #[cfg(not(test))]
-            None => open_window_or_log(request, cx),
-            // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
-            #[cfg(test)]
-            None => tests::open_request_window(request, cx),
+            None => open_requested_window(request, cx),
         }
     });
+}
+
+/// A new window with `request`, none once the app quits: its workbench could not veto the quit.
+fn open_requested_window(mut request: WindowRequest, cx: &mut App) {
+    if cx.has_global::<AppQuitting>() {
+        request.files.delete_wait_marker();
+        return;
+    }
+    #[cfg(not(test))]
+    open_window_or_log(request, cx);
+    // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
+    #[cfg(test)]
+    tests::open_request_window(request, cx);
+}
+
+/// `Workbench::workspace_location` of the workbench `request` opens.
+fn request_location(request: &WindowRequest) -> Option<PathBuf> {
+    let workspace = request.workspace.as_ref()?;
+    workspace.file.clone().or_else(|| workspace.folders.first().and_then(|folder| folder.local_path()).map(Path::to_path_buf))
+}
+
+/// The window on its splash that loads the folder or workspace file `location`: a second workbench on it would share its
+/// backups.
+fn window_loading(location: &Path, cx: &App) -> Option<WindowHandle<RelaunchSplash>> {
+    // A window's handle keeps the root type it opened with.
+    let mut windows = cx.windows().into_iter().map(|handle| WindowHandle::<RelaunchSplash>::new(handle.window_id()));
+    windows.find(|handle| handle.read(cx).is_ok_and(|splash| splash.request.as_ref().and_then(request_location).is_some_and(|loading| same_location(&loading, location))))
+}
+
+/// Whether another window than `window` has `location` open or loads it.
+pub(super) fn open_in_another_window(location: &Path, window: &Window, cx: &App) -> bool {
+    window_on(location, Some(window.window_handle()), cx).is_some() || window_loading(location, cx).is_some()
 }
 
 /// windowsMainService.ts `findWindowOnWorkspaceOrFolder`: the window, other than `skip`, whose folder or
@@ -555,10 +607,7 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
             return;
         }
         let request = WindowRequest { workspace: workspaces.into_iter().next().map(config::workspace::Workspace::open), files, development: Some(development), host_debug, ..WindowRequest::default() };
-        #[cfg(not(test))]
-        open_window_or_log(request, cx);
-        #[cfg(test)]
-        tests::open_request_window(request, cx);
+        open_requested_window(request, cx);
     });
     Ok(())
 }

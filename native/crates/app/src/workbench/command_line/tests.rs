@@ -56,6 +56,19 @@ fn a_command_line_path_on_a_refused_unc_host_is_left_out() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Deleting it would reach the host.
+#[cfg(unix)]
+#[test]
+fn a_wait_marker_on_a_refused_unc_host_is_left_out() {
+    let (marker, host) = on_unc_host(Path::new("/tmp/marker"));
+    let args = ["--wait", "--waitMarkerFilePath", marker.to_str().unwrap()];
+    files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+    assert_eq!(command_line(&args, Path::new("/")).files.wait_marker, None);
+    files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
+    assert_eq!(command_line(&args, Path::new("/")).files.wait_marker, Some(marker.clone()));
+    files::unc::restrict_unc_access_on_this_thread(None);
+}
+
 /// windowsMainService.ts `onUNCHostNotAllowed`: Cancel opens nothing, Learn More asks again, Allow opens the path.
 #[cfg(unix)]
 #[gpui::test]
