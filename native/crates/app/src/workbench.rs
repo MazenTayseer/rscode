@@ -456,6 +456,7 @@ pub struct Workbench {
     minimap: minimap_view::Minimap,
     code_editors: code_editors::CodeEditors,
     cursor_blink: std::cell::RefCell<editor_view::cursor_blink::CursorBlink>,
+    cursor_glide: std::rc::Rc<std::cell::RefCell<editor_view::cursor_glide::CursorGlide>>,
     unicode_highlight: unicode_highlight::UnicodeHighlight,
     find_soon: model_events::FindSoon,
     unusual_line_terminators: unusual_line_terminators::UnusualLineTerminators,
@@ -705,6 +706,7 @@ pub struct Workbench {
     testing_peek: Option<testing_peek::TestingPeek>,
     multi_diff_layout_logs: Vec<editor_view::multi_diff_editor_view::MultiDiffLayoutLog>,
     multi_diff_sash: editor_view::multi_diff_editor_view::MultiDiffSash,
+    diff_sash: editor_view::diff_sash::DiffSash,
 }
 
 impl Render for Workbench {
@@ -940,6 +942,7 @@ impl Workbench {
             minimap: Default::default(),
             code_editors: Default::default(),
             cursor_blink: Default::default(),
+            cursor_glide: Default::default(),
             unicode_highlight: Default::default(),
             find_soon: Default::default(),
             unusual_line_terminators: Default::default(),
@@ -1123,6 +1126,7 @@ impl Workbench {
             testing_peek: None,
             multi_diff_layout_logs: Vec::new(),
             multi_diff_sash: Default::default(),
+            diff_sash: Default::default(),
         };
         crate::main_thread_commands::register_commands_documentation(&mut workbench);
         workbench.editors.disposed.settings = Some(workbench.settings.clone());
@@ -2174,7 +2178,12 @@ impl Workbench {
         // listWidget.ts: a selected row gets a 1px dotted listSelectionOutline (activeContrastBorder) inside it.
         let selection_outline = self.theme.color("contrastActiveBorder");
         let folder_name = tree.workspace.label();
-        let has_folder_icons = self.file_icons.as_ref().is_some_and(FileIconTheme::has_folder_icons);
+        let file_icons = self.file_icons.as_ref();
+        let has_file_icons = file_icons.is_some_and(FileIconTheme::has_file_icons);
+        let has_folder_icons = file_icons.is_some_and(FileIconTheme::has_folder_icons);
+        let hide_arrows = file_icons.is_some_and(|theme| theme.hides_explorer_arrows);
+        let tree_indent = self.tree_indent();
+        let nest_offset = if has_file_icons && (hide_arrows || !has_folder_icons) { (22. - tree_indent).max(0.) } else { 0. };
         let active: Vec<usize> = tree_rows.iter().enumerate().filter(|(_, row)| tree.focused.as_ref() == Some(&row.path) || tree.selected.contains(&row.path)).map(|(index, _)| index).collect();
         let guides = self.tree_guides(list_scroll::ListId::Explorer, tree_rows.iter().map(|row| row.depth).collect(), &active, window);
         // abstractTree.ts `AbstractFindController`: its 30px paddingTop keeps the sticky rows away while find is open.
@@ -2191,7 +2200,8 @@ impl Workbench {
         }
         // abstractTree.ts `StickyScrollWidget` toggles only `focused` on its rows, never `selected`.
         let mut render_row = |(index, row): (usize, crate::explorer::Row), sticky: bool| {
-            let row_guides = guides.row(index, 0.);
+            // tree.css `.hide-arrows .monaco-tl-indent` starts at 12px instead of 16px.
+            let row_guides = guides.row(index, if hide_arrows { -4. } else { 0. });
             let twistie = match (row.is_dir || row.has_nests, row.expanded) {
                 (true, true) => Some("chevron-down"),
                 (true, false) => Some("chevron-right"),
@@ -2220,21 +2230,21 @@ impl Workbench {
             let is_cut = tree.is_cut(&path);
             let is_drop_target = !row.is_new && segment_drop_target.is_none() && drop_target.is_some_and(|target| path.starts_with(target));
             let drag = self.explorer_drag(&path).filter(|_| !is_edited);
-            // views.css align-icons-and-twisties: with file icons and no folder icons a file's empty twistie collapses
-            // to its 8px indent and the icon takes its place, so file and folder names line up.
             // explorerViewer.ts renderInputBox: the icon follows the name while it is typed.
             let icon_path = match self.explorer.edit.as_ref().filter(|_| is_edited) {
                 Some(edit) => PathBuf::from(&edit.input.value),
                 None => path.clone(),
             };
-            let file_icon = self.file_icons.as_ref().and_then(|icons| match is_dir {
+            let file_icon = file_icons.and_then(|icons| match is_dir {
                 true => {
                     let folder = FolderIcon { path: &path, is_root: tree.is_root(&path), expanded: row.expanded };
                     icons.folder_icon(folder, self.theme.kind, 13., label_line, foreground)
                 }
                 false => icons.file_icon(&icon_path, self.languages.language_of(&icon_path, ""), self.theme.kind, 13., label_line, foreground),
             });
-            let indent = self.tree_indent() * (row.depth - 1) as f32;
+            // views.css aligns file icons with twisties, but explorerViewer.ts forces a twistie on nest parents.
+            let hide_twistie = !row.has_nests && (hide_arrows || (!is_dir && has_file_icons && !has_folder_icons));
+            let indent = tree_indent * (row.depth - 1) as f32 + if row.is_nested { nest_offset } else { 0. };
             // explorerViewer.ts passes `explorer.decorations` as the label's `fileDecorations`.
             let decoration = self.file_decoration(&path, is_dir);
             let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("explorer.decorations.colors") != Value::Bool(false));
@@ -2279,20 +2289,21 @@ impl Workbench {
                 .rounded(px(4.))
                 // list.css `.monaco-list-row:hover:not(.selected):not(.focused)`.
                 .when(!is_focused && !is_selected && !sticky, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
-                .map(|row| match (file_icon, twistie.is_some() || has_folder_icons) {
-                    (Some(icon), false) => row.pl(px(8. + indent)).child(icon.self_start()).child(div().self_start().flex_1().ml(px(6.)).line_height(px(label_line)).child(name)),
-                    // monaco-tl-twistie: 3px row inset, 8px base indent plus 8px per level, a 16px icon, 6px before the label.
-                    (icon, _) => {
-                        let label_margin = if icon.is_some() { 6. } else { 3. };
-                        row.pl(px(11. + indent))
+                .map(|row| {
+                    let label = div().self_start().flex_1().line_height(px(label_line)).child(name);
+                    if hide_twistie {
+                        return row.pl(px(8. + indent)).children(file_icon.map(|icon| icon.self_start().mr(px(6.)))).child(label);
+                    }
+                    // monaco-tl-twistie adds a 3px inset to the 8px base indent.
+                    let label_margin = if file_icon.is_some() { 6. } else { 3. };
+                    row.pl(px(11. + indent))
                         .child(match twistie {
                             Some(chevron) if has_nests => twistie_element(chevron).into_any_element(),
                             Some(chevron) => self.icon(chevron, 16., 16., foreground).into_any_element(),
                             None => div().size(px(16.)).flex_none().into_any_element(),
                         })
-                        .children(icon.map(|icon| icon.self_start().ml(px(3.))))
-                            .child(div().self_start().flex_1().ml(px(label_margin)).line_height(px(label_line)).child(name))
-                    }
+                        .children(file_icon.map(|icon| icon.self_start().ml(px(3.))))
+                        .child(label.ml(px(label_margin)))
                 })
                 .children(badge)
                 .children(coverage_bars)

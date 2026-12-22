@@ -50,6 +50,7 @@ pub struct FileIconTheme {
     font_scale: f32,
     /// `usesCurrentColor`: image icons are masks filled with the label color.
     uses_current_color: bool,
+    pub hides_explorer_arrows: bool,
 }
 
 #[derive(Default)]
@@ -101,6 +102,10 @@ impl FileIconTheme {
             None => serde_json::from_str(&crate::theme::strip_jsonc(&std::fs::read_to_string(&document_path)?))?,
         };
         let folder = document_path.parent().expect("a theme file has a folder");
+        Self::from_document(id, folder, document)
+    }
+
+    fn from_document(id: &str, folder: &Path, document: Value) -> anyhow::Result<Self> {
         let font = &document["fonts"][0];
         let face_data = match font["src"][0]["path"].as_str() {
             Some(font_path) => wuff::decompress_woff1(&std::fs::read(folder.join(font_path))?)?,
@@ -125,6 +130,7 @@ impl FileIconTheme {
             definitions,
             font_scale,
             uses_current_color: document["usesCurrentColor"] == true,
+            hides_explorer_arrows: document["hidesExplorerArrows"] == true,
         })
     }
 
@@ -135,8 +141,13 @@ impl FileIconTheme {
         self.icon(self.definition_id(&path.to_string_lossy().to_lowercase(), language_id, kind)?, font_size, line_height, foreground)
     }
 
-    /// fileIconThemeData.ts `hasFolderIcons`: the explorer then draws an icon after each folder's twistie and
-    /// stops aligning file icons with twisties.
+    pub fn has_file_icons(&self) -> bool {
+        [&self.base, &self.light, &self.high_contrast].into_iter().any(|section| {
+            section.file.is_some() || !section.file_extensions.is_empty() || !section.file_names.is_empty() || !section.language_ids.is_empty()
+        })
+    }
+
+    /// fileIconThemeData.ts `hasFolderIcons`.
     pub fn has_folder_icons(&self) -> bool {
         [&self.base, &self.light, &self.high_contrast].into_iter().any(Associations::has_folder_icons)
     }
@@ -282,10 +293,12 @@ impl Associations {
 
 /// getIconClasses.ts `fileIconDirectoryRegex`: the last segment and the one before it, if any.
 fn name_and_parent(path: &str) -> (&str, Option<&str>) {
-    match path.rsplit_once(std::path::is_separator) {
-        Some((dir, name)) => (name, dir.rsplit(std::path::is_separator).next().filter(|parent| !parent.is_empty())),
-        None => (path, None),
-    }
+    let mut parts = path.rsplit(|c| c == '/' || c == '\\');
+
+    let name = parts.next().unwrap_or(path);
+    let parent = parts.next().filter(|p| !p.is_empty());
+
+    (name, parent)
 }
 
 /// The key's own entry and its `parent/key` entry (handleParentFolder), the latter one class more specific.
@@ -428,6 +441,7 @@ mod tests {
         assert_eq!(color("_info_light"), Some([73, 139, 167]));
         assert!(theme.definitions["_default"].outline.is_some());
         assert!(!theme.has_folder_icons());
+        assert!(!theme.hides_explorer_arrows);
     }
 
     /// The seti.json and explorer ui-pairs: a 19.5px Seti glyph's ink sits at the reference's device px only with
@@ -438,6 +452,18 @@ mod tests {
         assert_eq!(baseline(22., 2.), px(20.5));
         assert_eq!(baseline(24., 2.), px(21.5));
         assert_eq!(baseline(22., 1.), px(21.));
+    }
+
+    #[test]
+    fn a_theme_can_hide_explorer_arrows() {
+        let document = serde_json::json!({ "hidesExplorerArrows": true });
+        let theme = FileIconTheme::from_document("test", Path::new("."), document).unwrap();
+        assert!(theme.hides_explorer_arrows && !theme.has_file_icons());
+
+        let document = serde_json::json!({ "light": { "fileExtensions": { "ts": "_ts" } }, "iconDefinitions": { "_ts": {} } });
+        let theme = FileIconTheme::from_document("partial", Path::new("."), document).unwrap();
+        assert!(theme.has_file_icons());
+        assert_eq!(theme.definition_id("a.js", "javascript", ThemeKind::Light), None);
     }
 
     #[test]
@@ -493,7 +519,7 @@ mod tests {
             .into_iter()
             .map(|id| (id.to_string(), IconDefinition { outline: None, image: None, mask: None, color: None }))
             .collect();
-        let theme = FileIconTheme { id: String::new(), base, light: Associations::default(), high_contrast: Associations::default(), definitions, font_scale: 1.5, uses_current_color: false };
+        let theme = FileIconTheme { id: String::new(), base, light: Associations::default(), high_contrast: Associations::default(), definitions, font_scale: 1.5, uses_current_color: false, hides_explorer_arrows: false };
         assert_eq!(theme.definition_id("/w/package.json", "json", ThemeKind::Dark), Some("_json"));
         assert_eq!(theme.definition_id("/w/app/package.json", "json", ThemeKind::Dark), Some("_app_json"));
         assert_eq!(theme.definition_id("/w/app/nested/package.json", "json", ThemeKind::Dark), Some("_json"));

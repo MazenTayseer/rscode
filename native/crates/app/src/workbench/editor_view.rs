@@ -18,6 +18,7 @@ use gpui::{
 
 pub(super) mod diff_editor_view;
 pub(super) mod diff_gutter;
+pub(super) mod diff_sash;
 pub(super) mod drag_and_drop;
 pub(super) mod font_info;
 pub(super) mod injected_text_view;
@@ -26,6 +27,7 @@ pub(super) mod multi_diff_editor_view;
 mod comment_glyph;
 mod css_color;
 pub(super) mod cursor_blink;
+pub(super) mod cursor_glide;
 pub(super) mod quick_diff;
 pub(super) mod quick_diff_widget;
 pub(super) mod sticky_scroll_view;
@@ -1501,7 +1503,11 @@ impl Workbench {
         let lines_top = editor.line_top(lines.start, viewport) - zones_above - editor.scroll.top;
         let first_line = lines.start;
         let mut rows = Vec::new();
-        for (index, row) in self.editor_lines(editor, lines, metrics, window, cx).into_iter().enumerate() {
+        // The glide's overlay is drawn over these rows (`cursor_glide_overlay`).
+        self.cursor_glide.borrow_mut().in_text_area = Some(editor.model_id);
+        let drawn_lines = self.editor_lines(editor, lines, metrics, window, cx);
+        self.cursor_glide.borrow_mut().in_text_area = None;
+        for (index, row) in drawn_lines.into_iter().enumerate() {
             // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
             rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
                 let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx);
@@ -1716,7 +1722,7 @@ impl Workbench {
                         }),
                     ))
                     // editorScrollbar.ts clips the lines at contentWidth: the column right of the minimap stays empty.
-                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font_weight(metrics.font_weight).children(rows)))
+                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font_weight(metrics.font_weight).children(rows)).children(self.cursor_glide_overlay(editor)))
                     .children(self.marker_navigation_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.quick_diff_widget(editor, metrics, window, cx))
                     .children(self.references_peek_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -2262,7 +2268,7 @@ impl Workbench {
     fn shape_unshaped_editor_line(&self, editor: &OpenEditor, line: usize, metrics: EditorMetrics, window: &mut Window) {
         let tab_size = editor.document().indentation.tab_size;
         let decorations = Self::decorations_on(editor, line..=line);
-        let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line, tab_size);
+        let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line, tab_size, self.bracket_pair_colorization(editor));
         let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, line, tab_size));
         let runs = text_decorations::overlay_text_decoration_styles(highlights, &self.text_decoration_styles(editor, &decorations, line, tab_size));
         let default_color = gpui::Hsla::from(self.color("editor.foreground"));
@@ -2313,6 +2319,8 @@ impl Workbench {
             pixel_ratio: window.scale_factor(),
         };
         let cursor_look = if focused { self.focused_cursor_look(editor, layout, window, cx) } else { None };
+        let glide_text = cursor_glide::GlideText { font: gpui::Font { weight: metrics.font_weight, ..gpui::font(metrics.font_family) }, font_size: metrics.font_size, line_height: metrics.line_height, content_left: metrics.content_left() };
+        let glide = cursor_look.and_then(|look| self.cursor_glide_frame(editor, look.opacity, glide_text, window, cx));
         let visible_model_lines = (!range.is_empty()).then(|| (editor.model_line(range.start), editor.model_line(range.end - 1)));
         if let Some((start, end)) = visible_model_lines {
             editor.document().tokens.tokenize_viewport(&editor.document().lines, start, end);
@@ -2378,6 +2386,7 @@ impl Workbench {
         let fold_placeholder = self.color("editor.foldPlaceholderForeground");
         let rounded_selection = self.editor_option(editor, &ROUNDED_SELECTION);
         let render_whitespace = self.editor_option(editor, &RENDER_WHITESPACE);
+        let colorization = self.bracket_pair_colorization(editor);
         let render_control_characters = self.editor_option(editor, &RENDER_CONTROL_CHARACTERS);
         let whitespace_color = self.color("editorWhitespace.foreground");
         let line_height = metrics.line_height;
@@ -2526,7 +2535,9 @@ impl Workbench {
                     if max_indent_left.is_some_and(|max| left - guide_shift > max) {
                         break;
                     }
-                    let (inactive_color, active_color) = bracket_guide_colors[guide.level % 30 % bracket_guide_colors.len()];
+                    // `BracketPairGuidesClassNames.getInlineClassName`: one color pool per bracket type when colorization has one.
+                    let level = if colorization.independent_color_pool_per_bracket_type { guide.level_of_type } else { guide.level };
+                    let (inactive_color, active_color) = bracket_guide_colors[level % 30 % bracket_guide_colors.len()];
                     let color = if guide.active { active_color } else { inactive_color };
                     // indentGuides.ts theming: `.vertical` is a 1px inset box shadow, `.horizontal-top`/`-bottom` a 1px border.
                     let line = match guide.horizontal {
@@ -2635,7 +2646,7 @@ impl Workbench {
                     let marks: Vec<_> = marks.into_iter().map(|mark| (layout.char_x(mark) * char_width, text.chars().nth(mark) == Some('\t'))).collect();
                     content = content.child(whitespace_canvas(marks, char_width, line_height, whitespace_color));
                 }
-                let mut highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
+                let mut highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size, colorization);
                 // bracketMatching.ts theming participant: `editorBracketMatch.foreground` over the bracket pair colors.
                 if let Some(color) = self.theme.color("editorBracketMatch.foreground") {
                     let expanded = |byte: usize| expand_tabs(&text[..byte], tab_size).len();
@@ -2720,11 +2731,24 @@ impl Workbench {
                             (chars, width)
                         };
                         let text_color = cursor_background.unwrap_or(gpui::Rgba { r: 1. - color.r, g: 1. - color.g, b: 1. - color.b, a: color.a });
+                        if let Some(frame) = &glide {
+                            let under = (!under.is_empty()).then(|| (gpui::SharedString::from(under.clone()), text_color));
+                            content = content.child(cursor_glide::cursor_place(frame, cursor_index, color, under, x, top, cluster_width, height));
+                            if frame.gliding {
+                                continue;
+                            }
+                        }
                         content = content.child(div().absolute().top(px(top)).left(px(x)).w(px(cluster_width)).h(px(height)).opacity(look.opacity).bg(color).text_color(text_color).child(under));
                         continue;
                     }
                     // viewCursor.ts: a 2px cursor sits 1px left, between the chars.
                     let left = if x >= 1. { x - 1. } else { x };
+                    if let Some(frame) = &glide {
+                        content = content.child(cursor_glide::cursor_place(frame, cursor_index, color, None, left, top, 2., height));
+                        if frame.gliding {
+                            continue;
+                        }
+                    }
                     content = content.child(div().absolute().top(px(top)).left(px(left)).w(px(2.)).h(px(height)).opacity(look.opacity).bg(color));
                 }
                 if let Some(target) = self.text_drag.as_ref().and_then(|drag| drag.target).or(self.drop_target()).filter(|target| target.line == index) {

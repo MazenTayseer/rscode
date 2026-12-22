@@ -355,6 +355,32 @@ fn menu_titles(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) 
 }
 
 #[gpui::test]
+fn copy_path_preserves_home_components(cx: &mut TestAppContext) {
+    let root = Path::new(if cfg!(windows) { r"C:\fixture" } else { "/fixture" });
+    let home = root.join("home");
+    // Re-run just this test with its own HOME; never change the test runner's shared environment.
+    if std::env::var_os("HOME").as_deref() != Some(home.as_os_str()) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "workbench::search_actions::tests::copy_path_preserves_home_components"])
+            .env("HOME", &home).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+
+    let (dir, workbench, cx) = search("search-copy-path", cx);
+    let sibling = root.join("home-other").join("a.txt");
+    let child = home.join("a.txt");
+    let child_label = if cfg!(windows) { child.to_string_lossy() } else { "~/a.txt".into() };
+    for (path, label) in [(&sibling, sibling.to_string_lossy()), (&child, child_label)] {
+        workbench.update_in(cx, |workbench, _, _| workbench.search.focused = Some(RowKey::File(path.clone())));
+        run(&workbench, "search.action.copyPath", Vec::new(), cx);
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(label.as_ref()));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn the_context_menu_focuses_the_row_and_its_items_change_the_inputs(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = search("search-context-menu", cx);
     run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true })], cx);

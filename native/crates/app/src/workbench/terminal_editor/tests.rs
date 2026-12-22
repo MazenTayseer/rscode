@@ -1028,6 +1028,56 @@ fn a_contributed_profile_is_picked_and_created_by_its_provider(cx: &mut TestAppC
     });
 }
 
+/// terminalService.ts `createContributedTerminalProfile` ends with terminalGroupService.ts `setActiveInstanceByIndex`,
+/// which selects the last panel pane only: a terminal the provider opened in the editor area keeps the keyboard.
+#[gpui::test]
+fn a_contributed_editor_keeps_the_keys(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-contributed-terminal-editor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let user_settings = serde_json::json!({ "terminal.integrated.defaultLocation": "editor", (crate::terminal::profiles::setting("defaultProfile")): "Ext Shell" });
+    std::fs::write(dir.join("User/settings.json"), user_settings.to_string()).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    let create_terminal = |workbench: &mut Workbench, ext_host_id: &str, location: u32, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| {
+        let config = serde_json::json!({ "name": "Ext Shell", "isExtensionCustomPtyTerminal": true, "location": location });
+        let request = exthost::session::ForwardedRequest { req: 2, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![serde_json::json!(ext_host_id), config] };
+        drop(workbench.handle_terminal_request(request, window, cx));
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        let description = serde_json::json!({ "contributes": { "terminal": { "profiles": [{ "id": "ext.shell", "title": "Ext Shell" }] } } });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "Pub.ext".into(), location: app_root.clone(), description: description.into() });
+        let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$registerProfileProvider".into(), args: vec![serde_json::json!("ext.shell"), serde_json::json!("Pub.ext")] };
+        drop(workbench.handle_terminal_request(register, window, cx));
+        create_terminal(workbench, "ext-panel", 1, window, cx);
+        assert_eq!(workbench.terminal_view.group_instances().concat().len(), 1, "a terminal in the panel");
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    let activation = messages.try_iter().find(|message| message.method == "$activateByEvent" && message.args[0] == "onTerminalProfile:ext.shell").expect("the extension activates");
+    let _ = activation.reply.expect("a call").send(Ok(serde_json::Value::Null));
+    cx.run_until_parked();
+    let create = messages.try_iter().find(|message| message.method == "$createContributedProfileTerminal").expect("the provider is asked");
+    assert_eq!(create.args[1]["location"], 2);
+
+    // The provider's terminal opens before its call answers.
+    let editor = workbench.update_in(cx, |workbench, window, cx| {
+        create_terminal(workbench, "ext-editor", 2, window, cx);
+        workbench.active_terminal_editor().expect("the terminal opens in the editor area")
+    });
+    let _ = create.reply.expect("a call").send(Ok(serde_json::Value::Null));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(editor), "keys go to the new terminal");
+        assert!(workbench.terminal_view.focus.is_focused(window), "the new terminal holds the focus");
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A workbench with no terminal, for the requests an extension's `Terminal.show` and commands send.
 fn extension_host_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

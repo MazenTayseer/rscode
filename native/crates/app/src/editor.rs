@@ -1023,6 +1023,7 @@ pub struct GroupState {
     pub viewport: Viewport,
     unicode_banner_closed: bool,
     diff_part_width: Rc<Cell<f32>>,
+    diff_split_ratio: Rc<Cell<Option<f32>>>,
 }
 
 impl GroupState {
@@ -1103,6 +1104,8 @@ pub struct EditorGroup {
     pub viewport: Viewport,
     /// The width of the group's diff or multi diff editor, as last laid out.
     pub diff_part_width: Rc<Cell<f32>>,
+    /// diffEditorSash.ts `SashLayout.sashRatio` of the group's diff editor: the split the user dragged it to.
+    pub diff_split_ratio: Rc<Cell<Option<f32>>>,
     /// A line to center once the code editor has its first size: a diff opened before any editor showed (`revealFirstDiff`).
     pub reveal_after_layout: Option<Position>,
     /// unicodeHighlighter.ts `_bannerClosed`: the banner was closed for the model the code editor shows.
@@ -1589,7 +1592,7 @@ impl EditorGroup {
     pub fn add_side_group(&mut self, entry: u32) -> u32 {
         self.next_group_id += 1;
         let id = self.next_group_id;
-        self.other_groups.push(GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default() });
+        self.other_groups.push(GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default(), diff_split_ratio: Rc::default() });
         self.side_by_sides.insert(entry, id);
         id
     }
@@ -1641,6 +1644,7 @@ impl EditorGroup {
         std::mem::swap(&mut self.viewport, &mut group.viewport);
         std::mem::swap(&mut self.unicode_banner_closed, &mut group.unicode_banner_closed);
         std::mem::swap(&mut self.diff_part_width, &mut group.diff_part_width);
+        std::mem::swap(&mut self.diff_split_ratio, &mut group.diff_split_ratio);
         self.other_groups.push(group);
         self.group_mru.retain(|group| *group != id);
         self.group_mru.insert(0, previous);
@@ -1662,7 +1666,7 @@ impl EditorGroup {
     /// A group outside the grid (the panel's or the modal part's), made on first use.
     pub fn ensure_detached_group(&mut self, id: u32) {
         if self.id != id && self.group(id).is_none() {
-            self.other_groups.push(GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default() });
+            self.other_groups.push(GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default(), diff_split_ratio: Rc::default() });
         }
     }
 
@@ -1671,7 +1675,7 @@ impl EditorGroup {
     pub fn add_group(&mut self, copy_active: bool) -> u32 {
         self.next_group_id += 1;
         let id = self.next_group_id;
-        let mut group = GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default() };
+        let mut group = GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default(), diff_split_ratio: Rc::default() };
         if let Some(mut copy) = copy_active.then(|| self.copy_active()).flatten() {
             let source = self.active_tab().expect("copied from the active tab").model_id;
             self.copy_side_by_side(source, copy.model_id);

@@ -260,19 +260,29 @@ fn the_marker_hover_asks_for_the_markers_quick_fixes(cx: &mut TestAppContext) {
     let path = test_dir().join("a.ts");
     let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
     let marker = json!({ "severity": 8, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
-    workbench.update_in(cx, |workbench, window, cx| {
+    let origin = workbench.update_in(cx, |workbench, window, cx| {
         workbench.change_many_markers("test", &json!([[uri, [marker]]]), cx);
-        _ = workbench.execute_command("editor.action.showHover", vec![], window, cx);
+        let editor = workbench.editors.active().unwrap();
+        let metrics = workbench.editor_metrics(editor, window);
+        workbench.text_area_bounds.get().origin.map(gpui::px) + gpui::point(gpui::px(metrics.content_left() + metrics.char_width), gpui::px(metrics.line_height / 2.))
     });
+    cx.simulate_mouse_move(origin, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     let contexts = answer(&receiver, json!([edit_action("Fix", "f")]), cx);
     assert!(contexts.contains(&json!({ "only": "quickfix", "trigger": INVOKE })), "{contexts:?}");
-    workbench.update_in(cx, |workbench, _, cx| {
-        let marker = workbench.code_actions.marker_fixes.marker.clone().expect("the hover shows the marker");
-        assert!(matches!(workbench.marker_quick_fix_status(&marker), QuickFixStatus::QuickFix));
-        workbench.show_marker_quick_fixes(cx);
-        assert_eq!(workbench.action_widget_labels(), ["Quick Fix", "Fix"]);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (padding, target) = workbench.read_with(cx, |workbench, _| {
+        (workbench.content_hover.widget_bounds.get().expect("diagnostic hover draws").map(gpui::px), workbench.code_actions.marker_fixes.label_bounds.get().center().map(gpui::px))
     });
+    let edge = if origin.y < padding.center().y { padding.top() - gpui::px(0.5) } else { padding.bottom() + gpui::px(0.5) };
+    cx.simulate_mouse_move(gpui::point(target.x, edge), None, gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover_visible()), "crossing the hover border must not dismiss it");
+    cx.simulate_mouse_move(target, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.simulate_click(target, gpui::Modifiers::none());
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.action_widget_labels(), ["Quick Fix", "Fix"]));
 }
 
 /// markersTreeViewer.ts `getModel(waitForModel)`: a Problems row of a file without a model gets its fixes once the

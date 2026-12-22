@@ -40,6 +40,16 @@ impl Workbench {
         }
     }
 
+    /// modelService.ts `_readModelOptions`: `editor.bracketPairColorization` of a code editor's model, read for its
+    /// resource and language.
+    pub(super) fn bracket_pair_colorization(&self, editor: &OpenEditor) -> crate::syntax::BracketPairColorization {
+        let settings = self.settings.lock().unwrap();
+        crate::syntax::BracketPairColorization {
+            enabled: BRACKET_PAIR_COLORIZATION_ENABLED.read(&settings, editor),
+            independent_color_pool_per_bracket_type: BRACKET_PAIR_COLORIZATION_INDEPENDENT_COLOR_POOL_PER_BRACKET_TYPE.read(&settings, editor),
+        }
+    }
+
     /// `configurationService.getValue` of an editor option outside a code editor: no language override.
     pub(super) fn global_editor_option<T>(&self, option: &EditorOption<T>) -> T {
         (option.validate)(&self.setting(option.key))
@@ -63,11 +73,14 @@ const CURSOR_STYLES: &[&str] = &["line", "block", "underline", "line-thin", "blo
 pub(super) const ACCESSIBILITY_PAGE_SIZE: EditorOption<usize> = EditorOption { key: "editor.accessibilityPageSize", validate: |value| clamped_int(value, 500, 1, MAX_SAFE_SMALL_INTEGER) };
 pub(super) const ACCESSIBILITY_SUPPORT: EditorOption<&str> = EditorOption { key: "editor.accessibilitySupport", validate: |value| string_set(value, "auto", &["auto", "off", "on"]) };
 pub(super) const ARIA_LABEL: EditorOption<String> = EditorOption { key: "editor.ariaLabel", validate: |value| string(value, &crate::nls::localize_key(Some("vs/editor/common/config/editorOptions#editorViewAccessibleLabel"), "Editor content")) };
+pub(super) const BRACKET_PAIR_COLORIZATION_ENABLED: EditorOption<bool> = EditorOption { key: "editor.bracketPairColorization.enabled", validate: |value| boolean(value, true) };
+pub(super) const BRACKET_PAIR_COLORIZATION_INDEPENDENT_COLOR_POOL_PER_BRACKET_TYPE: EditorOption<bool> = EditorOption { key: "editor.bracketPairColorization.independentColorPoolPerBracketType", validate: |value| boolean(value, false) };
 /// codeActionContributions.ts, not an editor option: the schema's default.
 pub(super) const CODE_ACTIONS_TRIGGER_ON_FOCUS_CHANGE: EditorOption<bool> = EditorOption { key: "editor.codeActions.triggerOnFocusChange", validate: |value| boolean(value, false) };
 pub(super) const COLUMN_SELECTION: EditorOption<bool> = EditorOption { key: "editor.columnSelection", validate: |value| boolean(value, false) };
 pub(super) const CONTEXTMENU: EditorOption<bool> = EditorOption { key: "editor.contextmenu", validate: |value| boolean(value, true) };
 pub(super) const CURSOR_BLINKING: EditorOption<&str> = EditorOption { key: "editor.cursorBlinking", validate: |value| string_set(value, "blink", &["blink", "smooth", "phase", "expand", "solid"]) };
+pub(super) const CURSOR_SMOOTH_CARET_ANIMATION: EditorOption<&str> = EditorOption { key: "editor.cursorSmoothCaretAnimation", validate: |value| string_set(value, "off", &["off", "explicit", "on"]) };
 pub(super) const CURSOR_STYLE: EditorOption<&str> = EditorOption { key: "editor.cursorStyle", validate: |value| string_set(value, "line", CURSOR_STYLES) };
 pub(super) const DEFINITION_LINK_OPENS_IN_PEEK: EditorOption<bool> = EditorOption { key: "editor.definitionLinkOpensInPeek", validate: |value| boolean(value, false) };
 pub(super) const DOUBLE_CLICK_SELECTS_BLOCK: EditorOption<bool> = EditorOption { key: "editor.doubleClickSelectsBlock", validate: |value| boolean(value, true) };
