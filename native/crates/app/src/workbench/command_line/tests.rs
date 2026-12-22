@@ -251,6 +251,16 @@ fn folder_uris_keep_their_scheme_and_a_root_path() {
     assert_eq!(uris, ["memfs:/sample", "vscode-vfs://github/", "file:///no-scheme"]);
 }
 
+/// windowsMainService.ts `doResolveFilePath` and `doResolveRemoteOpenable`.
+#[test]
+fn a_folder_uri_loses_its_trailing_separator() {
+    let folder = std::env::temp_dir().join("src");
+    let file = crate::uri::Uri::file(&folder.to_string_lossy()).to_string(false);
+    let args = ["--folder-uri", &format!("{file}/"), "--folder-uri", "vscode-vfs://github/a/../b/", "--folder-uri", "memfs:/"];
+    let uris: Vec<String> = command_line(&args, Path::new("/")).folder_uris.iter().map(|uri| uri.to_string(false)).collect();
+    assert_eq!(uris, [file.as_str(), "vscode-vfs://github/b", "memfs:/"]);
+}
+
 /// extpath.test.ts 'sanitizeFilePath', and a leading `//` kept only while a test emulates Windows' UNC checks.
 #[test]
 fn a_command_line_path_is_sanitized() {

@@ -109,6 +109,7 @@ impl CommandLine {
                     if uri.path.is_empty() {
                         uri.path = "/".into();
                     }
+                    let uri = resolved_folder_uri(uri, cwd);
                     match args.flag("remove") {
                         true => command_line.folder_uris_to_remove.push(uri),
                         false => command_line.folder_uris.push(uri),
@@ -189,6 +190,20 @@ fn move_workspace_data(user_data: &Path, given: &Path, sanitized: &Path) {
 /// opens a window or a file.
 pub(crate) fn sanitized(path: &Path) -> PathBuf {
     sanitize_file_path(path, &std::env::current_dir().unwrap_or_default())
+}
+
+/// windowsMainService.ts `resolveOpenable`: a `file` folder as its sanitized path, another normalized and without its
+/// trailing separator.
+fn resolved_folder_uri(uri: crate::uri::Uri, cwd: &Path) -> crate::uri::Uri {
+    if uri.scheme == "file" {
+        return crate::uri::Uri::file_or_given(&sanitize_file_path(Path::new(&uri.fs_path()), cwd).to_string_lossy());
+    }
+    let mut uri = crate::uri::Uri { path: crate::terminal::completion_service::normalize_posix(&uri.path), ..uri };
+    let is_drive = matches!(uri.fs_path().as_bytes(), [_, b':', b'/' | b'\\']);
+    if uri.path.len() > 1 && uri.path.ends_with('/') && !is_drive {
+        uri.path.pop();
+    }
+    uri
 }
 
 /// window.ts `trackClosedWaitFiles`: the marker is deleted once every waited path's editors closed and none is dirty.
