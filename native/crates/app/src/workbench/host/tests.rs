@@ -834,6 +834,36 @@ fn a_command_line_folder_does_not_reuse_a_window_of_another_scheme(cx: &mut Test
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// windowsFinder.ts `findWindowOnWorkspaceOrFolder` compares the folder URIs of any scheme.
+#[gpui::test]
+fn a_folder_uri_finds_the_window_that_loads_it_or_has_it_open(cx: &mut TestAppContext) {
+    let (dir, _, vfs) = local_and_vfs("cli-folder-uri-window");
+    let uri = vfs.folders[0].uri().to_string(false);
+    let (workbench, window) = empty_window(cx);
+    let (ended, session_ended) = futures::channel::oneshot::channel();
+    window
+        .update(cx, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.lifecycle.session_ended = Some(session_ended);
+                drop(workbench.relaunch(super::ShutdownReason::Load, Some(vfs.clone()), Default::default(), window, cx));
+            });
+        })
+        .unwrap();
+    drop(workbench);
+    cx.run_until_parked();
+    let open = |cx: &mut TestAppContext| {
+        cx.update(|cx| super::start_open_window(["", "--folder-uri", &uri].map(String::from).to_vec(), dir.clone(), false, true, cx));
+        cx.run_until_parked();
+        cx.windows()
+    };
+    assert_eq!(open(cx), [window], "while the folder loads");
+    ended.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(open_workspaces(cx), [Some(vfs)]);
+    assert_eq!(open(cx), [window], "once it is open");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// windowsFinder.ts `findWindowOnFile` (`isEqualOrParent` of URIs): a local file opens in the window of the local
 /// folder holding it, not in a deeper folder of another scheme at its path.
 #[gpui::test]
@@ -856,7 +886,7 @@ fn a_file_opens_in_the_window_whose_local_folder_holds_it(cx: &mut TestAppContex
 #[gpui::test]
 fn a_window_on_a_path_uri_file_rejects_is_found_by_its_path(cx: &mut TestAppContext) {
     open_workspace(&config::workspace::Workspace::folder(PathBuf::from("////x")), cx);
-    let found = |path: &str| cx.update(|cx| super::window_on(Path::new(path), None, cx).is_some());
+    let found = |path: &str| cx.update(|cx| super::window_on(&super::location_uri(Path::new(path)), None, cx).is_some());
     assert_eq!((found("////x"), found("/x")), (true, false));
 }
 

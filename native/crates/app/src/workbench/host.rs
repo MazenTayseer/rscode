@@ -22,6 +22,7 @@ use super::workspace_actions::{OpenConfig, Openable};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
+use crate::uri::Uri;
 #[cfg(not(test))]
 use crate::open_window_or_log;
 use crate::{CliProfile, WindowRequest};
@@ -468,7 +469,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     let mut files = Some(files).filter(|files| !files.is_empty() || files.wait_marker.is_some());
     for (index, path) in workspaces.into_iter().enumerate() {
         let reuse = index == 0 && !folder_in_new_window;
-        match last_active.filter(|_| reuse && window_loading(&path, cx).is_none()) {
+        match last_active.filter(|_| reuse && window_loading(&location_uri(&path), cx).is_none()) {
             Some(handle) => {
                 let files = files.take().unwrap_or_default();
                 let config = OpenConfig { profile: profile.clone(), ..OpenConfig::default() };
@@ -534,7 +535,7 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
     }
     cx.defer(move |cx| {
         let location = request_location(&request);
-        if let Some(handle) = location.as_deref().and_then(|location| window_loading(location, cx)) {
+        if let Some(handle) = location.as_ref().and_then(|location| window_loading(location, cx)) {
             let _ = handle.update(cx, |splash, window, _| {
                 splash.files.push(request.files);
                 window.activate_window();
@@ -566,37 +567,46 @@ pub(crate) fn open_requested_window(mut request: WindowRequest, cx: &mut App) {
     tests::open_request_window(request, cx);
 }
 
-/// `Workbench::workspace_location` of the workbench `request` opens.
-fn request_location(request: &WindowRequest) -> Option<PathBuf> {
-    let workspace = request.workspace.as_ref()?;
-    workspace.file.clone().or_else(|| workspace.folders.first().and_then(|folder| folder.local_path()).map(Path::to_path_buf))
+fn request_location(request: &WindowRequest) -> Option<Uri> {
+    request.workspace.as_ref().and_then(workspace_uri)
+}
+
+/// The URI of `workspace`'s file, else of its folder.
+fn workspace_uri(workspace: &Workspace) -> Option<Uri> {
+    let folder = || workspace.folders.first().map(|folder| folder.local_path().map_or_else(|| folder.uri().clone(), location_uri));
+    workspace.file.as_deref().map(location_uri).or_else(folder)
+}
+
+/// The `file` URI of `path` (a path `URI.file` rejects keeps its own).
+fn location_uri(path: &Path) -> Uri {
+    Uri::file_or_given(&path.to_string_lossy())
 }
 
 /// The window on its splash that loads the folder or workspace file `location`: a second workbench on it would share its
 /// backups.
-fn window_loading(location: &Path, cx: &App) -> Option<WindowHandle<RelaunchSplash>> {
+fn window_loading(location: &Uri, cx: &App) -> Option<WindowHandle<RelaunchSplash>> {
     // A window's handle keeps the root type it opened with.
     let mut windows = cx.windows().into_iter().map(|handle| WindowHandle::<RelaunchSplash>::new(handle.window_id()));
-    windows.find(|handle| handle.read(cx).is_ok_and(|splash| splash.request.as_ref().and_then(request_location).is_some_and(|loading| same_location(&loading, location))))
+    windows.find(|handle| handle.read(cx).is_ok_and(|splash| splash.request.as_ref().and_then(request_location).is_some_and(|loading| loading.is_equal_biased_ignore_path_case(location))))
 }
 
 /// Whether another window than `window` has `location` open or loads it.
 pub(super) fn open_in_another_window(location: &Path, window: &Window, cx: &App) -> bool {
-    window_on(location, Some(window.window_handle()), cx).is_some() || window_loading(location, cx).is_some()
+    let location = location_uri(location);
+    window_on(&location, Some(window.window_handle()), cx).is_some() || window_loading(&location, cx).is_some()
 }
 
 /// windowsMainService.ts `findWindowOnWorkspaceOrFolder`: the window, other than `skip`, whose folder or
 /// workspace file is `location`.
-pub(super) fn window_on(location: &Path, skip: Option<gpui::AnyWindowHandle>, cx: &App) -> Option<WindowHandle<Workbench>> {
+pub(super) fn window_on(location: &Uri, skip: Option<gpui::AnyWindowHandle>, cx: &App) -> Option<WindowHandle<Workbench>> {
     let mut windows = cx.windows().into_iter().filter(|handle| Some(*handle) != skip).filter_map(|handle| handle.downcast::<Workbench>());
-    windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.workspace_location().is_some_and(|open| same_location(&open, location))))
+    windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.workspace().and_then(workspace_uri).is_some_and(|open| open.is_equal_biased_ignore_path_case(location))))
 }
 
-/// `extUriBiasedIgnorePathCase.isEqual` of two workspace locations, as `file` folder URIs (a path `URI.file` rejects
-/// keeps its own): path case counts only on Linux.
+/// `extUriBiasedIgnorePathCase.isEqual` of two workspace locations, as `file` folder URIs: path case counts only on
+/// Linux.
 pub(super) fn same_location(a: &Path, b: &Path) -> bool {
-    let uri = |path: &Path| crate::uri::Uri::file_or_given(&path.to_string_lossy());
-    uri(a).is_equal_biased_ignore_path_case(&uri(b))
+    location_uri(a).is_equal_biased_ignore_path_case(&location_uri(b))
 }
 
 /// extensionHostDebugIpc.ts and windowsMainService.ts `openExtensionDevelopmentHostWindow`: the window on the same
