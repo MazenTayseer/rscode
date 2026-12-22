@@ -427,7 +427,7 @@ fn join_path(base: &str, relative: &str) -> String {
 }
 
 /// `posix.normalize` of an absolute path: `.` and `..` resolved, repeated `/` collapsed, a trailing `/` kept.
-pub(crate) fn normalize_posix(path: &str) -> String {
+fn normalize_posix(path: &str) -> String {
     let mut segments = Vec::new();
     for segment in path.split('/') {
         match segment {

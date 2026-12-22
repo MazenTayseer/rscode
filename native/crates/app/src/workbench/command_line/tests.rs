@@ -251,14 +251,38 @@ fn folder_uris_keep_their_scheme_and_a_root_path() {
     assert_eq!(uris, ["memfs:/sample", "vscode-vfs://github/", "file:///no-scheme"]);
 }
 
-/// windowsMainService.ts `doResolveFilePath` and `doResolveRemoteOpenable`.
+/// windowsMainService.ts `doResolveFilePath`. Another scheme's folder stays as given: `--remove` and its stored state
+/// know it by that URI.
 #[test]
-fn a_folder_uri_loses_its_trailing_separator() {
+fn a_file_folder_uri_loses_its_trailing_separator() {
     let folder = std::env::temp_dir().join("src");
     let file = crate::uri::Uri::file(&folder.to_string_lossy()).to_string(false);
-    let args = ["--folder-uri", &format!("{file}/"), "--folder-uri", "vscode-vfs://github/a/../b/", "--folder-uri", "memfs:/"];
-    let uris: Vec<String> = command_line(&args, Path::new("/")).folder_uris.iter().map(|uri| uri.to_string(false)).collect();
-    assert_eq!(uris, [file.as_str(), "vscode-vfs://github/b", "memfs:/"]);
+    let args = ["--folder-uri", &format!("{file}/"), "--folder-uri", "vscode-vfs://github/repo/"];
+    let uris = |uris: Vec<crate::uri::Uri>| uris.iter().map(|uri| uri.to_string(false)).collect::<Vec<_>>();
+    assert_eq!(uris(command_line(&args, Path::new("/")).folder_uris), [file.as_str(), "vscode-vfs://github/repo/"]);
+    let removed = command_line(&[&["--remove"], &args[..]].concat(), Path::new("/"));
+    assert_eq!(uris(removed.folder_uris_to_remove), [file.as_str(), "vscode-vfs://github/repo/"]);
+}
+
+/// The workspace id reads the folder's birth time, which would reach the host.
+#[cfg(unix)]
+#[test]
+fn workspace_data_of_a_refused_unc_host_is_not_moved() {
+    let dir = std::env::temp_dir().join(format!("rscode-cli-unc-data-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    let (sanitized, host) = on_unc_host(&dir.join("folder"));
+    let given = PathBuf::from(format!("{}/", sanitized.display()));
+    let backups = |path: &Path| dir.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::unread(path.to_path_buf())));
+    std::fs::create_dir_all(backups(&given)).unwrap();
+    files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+    super::move_workspace_data(&dir, &given, &sanitized);
+    let moved_while_refused = backups(&sanitized).exists();
+    files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
+    super::move_workspace_data(&dir, &given, &sanitized);
+    files::unc::restrict_unc_access_on_this_thread(None);
+    let moved_once_allowed = backups(&sanitized).exists();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!((moved_while_refused, moved_once_allowed), (false, true));
 }
 
 /// extpath.test.ts 'sanitizeFilePath', and a leading `//` kept only while a test emulates Windows' UNC checks.
