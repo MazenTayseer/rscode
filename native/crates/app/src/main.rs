@@ -186,6 +186,7 @@ use extension_host_start::{HostLaunch, HostProcess, HostStart};
 use languages::Languages;
 use theme::load_theme;
 use workbench::Workbench;
+use workbench::command_line::Wait;
 
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
@@ -246,12 +247,19 @@ fn main() -> anyhow::Result<()> {
         diagnostics::print_status(&socket);
         return Ok(());
     }
-    match launch::send_to_running_instance(&socket, &args, &working_dir) {
-        Some(true) => return Ok(()),
+    let command_line = argv::parse_and_validate(&args[1..]).ok().map(|(parsed, _)| parsed);
+    let own_wait = || command_line.as_ref().and_then(Wait::from_args);
+    match launch::send_to_running_instance(&socket, &args, &working_dir, command_line.as_ref().is_some_and(Wait::is_requested)) {
+        Some(true) => {
+            // The running instance deletes it, unless it crashed.
+            if let Some(wait) = own_wait() {
+                wait.complete();
+            }
+            return Ok(());
+        }
         Some(false) => {
-            // This launch's own marker: the running instance does not touch the marker of a command line it refuses.
-            if let Some(marker) = argv::parse_and_validate(&args[1..]).ok().and_then(|(parsed, _)| workbench::command_line::wait_marker(&parsed)) {
-                workbench::command_line::write_refusal(&marker);
+            if let Some(wait) = own_wait() {
+                wait.refuse();
             }
             anyhow::bail!("the running instance is loading a window or quitting and opened nothing");
         }
@@ -382,7 +390,6 @@ fn main() -> anyhow::Result<()> {
         }
         if opens_startup && let Err(error) = open_window(startup, cx) {
             eprintln!("{error:#}");
-            workbench::command_line::wait_for_refusals();
             std::process::exit(1);
         }
         // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
@@ -410,7 +417,6 @@ fn main() -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&socket);
     }
     exthost::wait_for_exits();
-    workbench::command_line::wait_for_refusals();
     Ok(())
 }
 
@@ -524,10 +530,10 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
     // No workbench holds the files until the window is open.
-    let marker = request.files.wait_marker.clone();
+    let wait = request.files.wait.clone();
     let refuse = |error: anyhow::Error| {
-        if let Some(marker) = marker.clone() {
-            workbench::command_line::refuse_wait(marker);
+        if let Some(wait) = wait.clone() {
+            wait.refuse();
         }
         error
     };

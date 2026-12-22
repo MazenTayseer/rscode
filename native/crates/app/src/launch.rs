@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[cfg(windows)]
 use exthost::pipe::{Listener, Stream};
@@ -15,11 +16,32 @@ use gpui::App;
 use serde_json::{Value, json};
 
 /// What a second instance sends: its command line, working directory and whether a terminal's `code` started it
-/// (`isLaunchedFromCli` of its `userEnv`), answered with whether this instance took it, or a `--status` request answered with the
+/// (`isLaunchedFromCli` of its `userEnv`), with the connection to answer it on, or a `--status` request answered with the
 /// main process diagnostics (main.ts asks the `diagnostics` channel of the same socket).
 pub enum Launch {
-    Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool, taken: futures::channel::oneshot::Sender<bool> },
+    Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool, answer: Answer },
     Status(futures::channel::oneshot::Sender<crate::diagnostics::MainDiagnostics>),
+}
+
+/// The connection to a second instance, which a `--wait` keeps open until its files closed: launchMainService.ts
+/// `startOpenWindow` resolves only then. The second instance takes the first answer, and a refusal after it.
+#[derive(Clone)]
+pub(crate) struct Answer(Arc<Stream>);
+
+impl Answer {
+    pub fn taken(&self) {
+        let _ = writeln!(&*self.0, "ok");
+    }
+
+    pub fn refused(&self) {
+        let _ = writeln!(&*self.0, "{REFUSED}");
+    }
+
+    #[cfg(test)]
+    pub fn pair() -> (Answer, Stream) {
+        let (app, instance) = Stream::pair().unwrap();
+        (Answer(Arc::new(app)), instance)
+    }
 }
 
 /// environmentMainService.ts `mainIPCHandle`: ipc.net.ts `createStaticIPCHandle(userDataPath, 'main', version)`.
@@ -73,9 +95,10 @@ fn windows_pipe_name(user_data: &Path, version: &str) -> PathBuf {
     PathBuf::from(format!(r"\\.\pipe\{scope}-{version}-main-sock"))
 }
 
-/// A second instance: whether the running one took the arguments or refused them. None when no instance listens (a stale
-/// socket is removed then, as main.ts does on `ECONNREFUSED`) or it quit before it answered.
-pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> Option<bool> {
+/// A second instance: whether the running one took the arguments or refused them, with `wait` once their files closed or
+/// it quit. None when no instance listens (a stale socket is removed then, as main.ts does on `ECONNREFUSED`) or it quit
+/// before it answered.
+pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait: bool) -> Option<bool> {
     let Ok(mut stream) = Stream::connect(socket) else {
         #[cfg(unix)]
         let _ = std::fs::remove_file(socket);
@@ -91,8 +114,20 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> O
     let message = json!({ "args": args, "cwd": cwd, "launchedFromCli": launched_from_cli });
     writeln!(stream, "{message}").ok()?;
     let mut answer = String::new();
-    let read = BufReader::new(stream).read_line(&mut answer).ok()?;
-    (read > 0).then(|| answer.trim_end() != REFUSED)
+    let mut reader = BufReader::new(stream);
+    if reader.read_line(&mut answer).ok()? == 0 {
+        return None;
+    }
+    if wait && answer.trim_end() != REFUSED {
+        // `open` started this process as an app: no Dock icon while it waits.
+        #[cfg(target_os = "macos")]
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            objc2_app_kit::NSApplication::sharedApplication(mtm).setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Prohibited);
+        }
+        answer.clear();
+        let _ = reader.read_line(&mut answer);
+    }
+    Some(answer.trim_end() != REFUSED)
 }
 
 /// The answer to a launch that opens nothing.
@@ -107,7 +142,7 @@ pub fn request_main_diagnostics(socket: &Path) -> Option<crate::diagnostics::Mai
     serde_json::from_str(&answer).ok()
 }
 
-/// The first instance: each second instance's launch, answered once the app took or refused it.
+/// The first instance: each second instance's launch.
 pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
     if handle_too_long(socket) {
         eprintln!("[launch] the main socket path is longer than a unix socket allows, try a shorter --user-data-dir: {}", socket.display());
@@ -143,16 +178,9 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
                 let args = message["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
                 let cwd = PathBuf::from(message["cwd"].as_str().unwrap_or_default());
                 let launched_from_cli = message["launchedFromCli"] == true;
-                let (taken, answer) = futures::channel::oneshot::channel();
-                if sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli, taken }).is_err() {
+                if sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli, answer: Answer(Arc::new(stream)) }).is_err() {
                     return;
                 }
-                // On a thread of its own, so the next launch is read meanwhile: a Windows client gives up on a busy pipe.
-                std::thread::spawn(move || {
-                    // The app quit first: without an answer the second instance starts on its own.
-                    let Ok(taken) = futures::executor::block_on(answer) else { return };
-                    let _ = writeln!(&stream, "{}", if taken { "ok" } else { REFUSED });
-                });
             }
         })
         .expect("spawn the launch thread");
@@ -164,7 +192,10 @@ pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(launch) = launches.next().await {
             let _ = cx.update(|cx| match launch {
-                Launch::Open { args, cwd, launched_from_cli, taken } => drop(taken.send(crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx))),
+                Launch::Open { args, cwd, launched_from_cli, answer } => match crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, Some(answer.clone()), cx) {
+                    true => answer.taken(),
+                    false => answer.refused(),
+                },
                 Launch::Status(reply) => drop(reply.send(main_diagnostics(cx))),
             });
         }
@@ -239,11 +270,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rscode-launch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
-        assert_eq!(send_to_running_instance(&socket, &[], &dir), None, "nothing listens yet");
+        assert_eq!(send_to_running_instance(&socket, &[], &dir, false), None, "nothing listens yet");
         #[cfg(unix)]
         {
             std::fs::write(&socket, "").unwrap();
-            assert_eq!(send_to_running_instance(&socket, &[], &dir), None);
+            assert_eq!(send_to_running_instance(&socket, &[], &dir, false), None);
             assert!(!socket.exists(), "a stale socket file is removed");
         }
         let mut launches = listen(&socket).unwrap();
@@ -252,14 +283,16 @@ mod tests {
         for answer in [Some(true), Some(false), None] {
             let second = std::thread::spawn({
                 let (socket, args) = (socket.clone(), args.clone());
-                move || send_to_running_instance(&socket, &args, Path::new("/tmp"))
+                move || send_to_running_instance(&socket, &args, Path::new("/tmp"), false)
             });
-            let Some(Launch::Open { args: sent, cwd, taken, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
+            let Some(Launch::Open { args: sent, cwd, answer: connection, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
             assert_eq!((sent, cwd), (args.clone(), PathBuf::from("/tmp")));
             match answer {
-                Some(answer) => _ = taken.send(answer),
-                None => drop(taken),
+                Some(true) => connection.taken(),
+                Some(false) => connection.refused(),
+                None => {}
             }
+            drop(connection);
             assert_eq!(second.join().unwrap(), answer);
         }
         let request = std::thread::spawn({
@@ -275,32 +308,31 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_is_read_while_another_waits_for_its_answer() {
+    fn a_wait_ends_with_its_connection_or_a_refusal() {
         let dir = std::env::temp_dir().join(format!("rscode-launches-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
         let mut launches = listen(&socket).unwrap();
-        let mut waiting = Vec::new();
-        for name in ["first", "second"] {
+        let mut instances = Vec::new();
+        for name in ["completed", "refused", "refused first"] {
             let socket = socket.clone();
-            let instance = std::thread::spawn(move || send_to_running_instance(&socket, &[name.to_owned()], Path::new("/tmp")));
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            let taken = loop {
-                match launches.try_recv() {
-                    Ok(Launch::Open { args, taken, .. }) => {
-                        assert_eq!(args, [name]);
-                        break taken;
-                    }
-                    _ => assert!(std::time::Instant::now() < deadline, "the {name} launch is not read"),
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            };
-            waiting.push((instance, taken));
+            let instance = std::thread::spawn(move || send_to_running_instance(&socket, &[name.to_owned()], Path::new("/tmp"), true));
+            let Some(Launch::Open { args, answer, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
+            assert_eq!(args, [name], "read while the others wait");
+            if name == "refused first" {
+                answer.refused();
+            }
+            answer.taken();
+            instances.push((instance, answer));
         }
-        for ((instance, taken), answer) in waiting.into_iter().rev().zip([true, false]) {
-            taken.send(answer).unwrap();
-            assert_eq!(instance.join().unwrap(), Some(answer));
-        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(instances.iter().map(|(instance, _)| instance.is_finished()).collect::<Vec<_>>(), [false, false, true]);
+        instances[1].1.refused();
+        let ended = instances.into_iter().map(|(instance, answer)| {
+            drop(answer);
+            instance.join().unwrap()
+        });
+        assert_eq!(ended.collect::<Vec<_>>(), [Some(true), Some(false), Some(false)]);
         #[cfg(unix)]
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

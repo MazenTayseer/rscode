@@ -95,7 +95,7 @@ pub(crate) fn open_system_urls(urls: Vec<String>, cx: &mut gpui::App) {
         }
     }
     if args.len() > 1 {
-        super::host::start_open_window(args, PathBuf::from("/"), true, false, cx);
+        super::host::start_open_window(args, PathBuf::from("/"), true, false, None, cx);
     }
 }
 

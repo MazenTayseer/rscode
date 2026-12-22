@@ -16,10 +16,11 @@ use objc2_foundation::NSString;
 use serde_json::Value;
 
 use super::Workbench;
-use super::command_line::{CommandLine, FileToOpen, FilesToOpen};
+use super::command_line::{CommandLine, FileToOpen, FilesToOpen, Wait};
 use super::lifecycle::{AppQuitting, ShutdownReason};
 use super::workspace_actions::{OpenConfig, Openable};
 use crate::commands::Outcome;
+use crate::launch::Answer;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
 use crate::uri::Uri;
@@ -240,7 +241,7 @@ impl Workbench {
                     });
                     drop(splash);
                     let Some(request) = request.filter(|_| !quitting) else { return };
-                    let markers: Vec<PathBuf> = std::iter::once(&request.files).chain(&files).filter_map(|files| files.wait_marker.clone()).collect();
+                    let waits: Vec<Wait> = std::iter::once(&request.files).chain(&files).filter_map(|files| files.wait.clone()).collect();
                     #[cfg(not(test))]
                     let loaded = crate::load_in_window(handle, request, activate, cx);
                     // main.rs `load_in_window` needs the app's extensions and an extension host; tests load a bare workbench.
@@ -249,9 +250,7 @@ impl Workbench {
                     if let Err(error) = loaded {
                         // As `open_window_or_log`; the window closes, so the last one quits the app on Linux and Windows.
                         eprintln!("[windows] loading a window: {error:#}");
-                        for marker in markers {
-                            super::command_line::refuse_wait(marker);
-                        }
+                        waits.into_iter().for_each(Wait::refuse);
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                         return;
                     }
@@ -381,7 +380,7 @@ impl Workbench {
 /// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window. `from_dock` is the
 /// `DOCK` context of Finder and the Dock, where files open in a new window too. False when it refuses the command line:
 /// nothing opens, and its `--wait` marker stays with the instance that sent it (main.rs).
-pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, launched_from_cli: bool, cx: &mut App) -> bool {
+pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, launched_from_cli: bool, launch: Option<Answer>, cx: &mut App) -> bool {
     let parsed = match crate::argv::parse_and_validate(&args[1..]) {
         Ok((parsed, _)) => parsed,
         Err(error) => {
@@ -391,6 +390,9 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     };
     let profile = CliProfile::from_args(&args, launched_from_cli);
     let mut command_line = CommandLine::from_args(&parsed, &cwd);
+    if let Some(wait) = &mut command_line.files.wait {
+        wait.launch = launch;
+    }
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
     // A window on its `RelaunchSplash` takes no request, and `--add` or `--remove` must not edit another one instead.
     let loading = last_active.is_some_and(|handle| handle.read(cx).is_err());
@@ -426,7 +428,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         let files = std::mem::take(&mut files);
         open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), ..WindowRequest::default() }, cx);
     }
-    if parsed.positional.is_empty() && (!folder_uris.is_empty() || (removed_in_window && files.wait_marker.is_none())) {
+    if parsed.positional.is_empty() && (!folder_uris.is_empty() || (removed_in_window && files.wait.is_none())) {
         return true;
     }
     if parsed.positional.is_empty() {
@@ -466,7 +468,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     };
     // `--wait` waits on the window the folders left, not on a new empty one: a marker alone goes there.
     let files_in_new_window = files_in_new_window && !(removed_in_window && files.is_empty());
-    let mut files = Some(files).filter(|files| !files.is_empty() || files.wait_marker.is_some());
+    let mut files = Some(files).filter(|files| !files.is_empty() || files.wait.is_some());
     for (index, path) in workspaces.into_iter().enumerate() {
         let reuse = index == 0 && !folder_in_new_window;
         match last_active.filter(|_| reuse && window_loading(&location_uri(&path), cx).is_none()) {

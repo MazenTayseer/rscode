@@ -393,7 +393,7 @@ pub struct Workbench {
     /// The group and path of each editor `release_closed_wait_files` saw last, to tell a close from a move.
     wait_shown: Vec<(u32, PathBuf)>,
     /// `--wait` markers of command lines without files: deleted when this window closes.
-    wait_markers: Vec<PathBuf>,
+    waits: Vec<command_line::Wait>,
     /// `IEnvironmentService.isExtensionDevelopment`.
     pub extension_development: bool,
     /// The window's `--extensionDevelopmentPath` and `--extensionTestsPath`, kept for a host restart and a reload.
@@ -890,7 +890,7 @@ impl Workbench {
             restored_at: None,
             unattended_restart_logged: String::new(),
             wait_shown: Vec::new(),
-            wait_markers: Vec::new(),
+            waits: Vec::new(),
             extension_development: false,
             development: None,
             extension_host_debug: Default::default(),

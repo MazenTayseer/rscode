@@ -12,6 +12,7 @@ use super::workspace_actions::Openable;
 use crate::argv::{ParsedArgs, parse_line_and_column_aware};
 use crate::commands::Outcome;
 use crate::editor::uri_value;
+use crate::launch::Answer;
 
 /// `IPathToOpen` of a file: its `--goto` line and column become the editor's selection.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,13 +22,13 @@ pub(crate) struct FileToOpen {
     pub column: Option<u32>,
 }
 
-/// `IFilesToOpen`: the files to open, to diff (2) or to merge (4, the result last), and `--wait`'s marker file.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// `IFilesToOpen`: the files to open, to diff (2) or to merge (4, the result last), and `--wait`.
+#[derive(Clone, Default)]
 pub(crate) struct FilesToOpen {
     pub open: Vec<FileToOpen>,
     pub diff: Vec<PathBuf>,
     pub merge: Vec<PathBuf>,
-    pub wait_marker: Option<PathBuf>,
+    pub wait: Option<Wait>,
 }
 
 impl FilesToOpen {
@@ -37,8 +38,8 @@ impl FilesToOpen {
 
     /// Ends the `--wait` of files no workbench took.
     pub fn refuse_wait(&mut self) {
-        if let Some(marker) = self.wait_marker.take() {
-            refuse_wait(marker);
+        if let Some(wait) = self.wait.take() {
+            wait.refuse();
         }
     }
 
@@ -71,39 +72,45 @@ pub(crate) fn write_refusal(marker: &Path) {
     }
 }
 
-static REFUSALS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
-
-/// `write_refusal` off the main thread: the marker may be on a slow share.
-pub(crate) fn refuse_wait(marker: PathBuf) {
-    let mut refusals = REFUSALS.lock().unwrap();
-    refusals.retain(|refusal| !refusal.is_finished());
-    refusals.extend(std::thread::Builder::new().name("refuse-wait".into()).spawn(move || write_refusal(&marker)));
+/// `--wait` of a command line: its marker file (none on a UNC host that is not allowed) and, from a second instance, the
+/// connection that ends the wait once dropped.
+#[derive(Clone)]
+pub(crate) struct Wait {
+    pub marker: Option<PathBuf>,
+    pub launch: Option<Answer>,
 }
 
-/// Before the process exits: until each `refuse_wait` is written, 5 s at most.
-pub(crate) fn wait_for_refusals() {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while REFUSALS.lock().unwrap().iter().any(|refusal| !refusal.is_finished()) && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(5));
+impl Wait {
+    pub fn is_requested(args: &ParsedArgs) -> bool {
+        args.flag("wait") && args.string("waitMarkerFilePath").is_some()
     }
-}
 
-/// `--waitMarkerFilePath` of a `--wait` command line.
-pub(crate) fn wait_marker(args: &ParsedArgs) -> Option<PathBuf> {
-    let marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from)?;
-    // Changing or deleting the marker would reach its host.
-    match files::unc::check_unc_access(&marker) {
-        Ok(()) => Some(marker),
-        Err(error) => {
-            eprintln!("[windows] Invalid path provided: {}, {error}", marker.display());
-            None
+    pub fn from_args(args: &ParsedArgs) -> Option<Wait> {
+        let marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from)?;
+        // Changing or deleting the marker would reach its host.
+        let allowed = files::unc::check_unc_access(&marker).inspect_err(|error| eprintln!("[windows] Invalid path provided: {}, {error}", marker.display())).is_ok();
+        Some(Wait { marker: allowed.then_some(marker), launch: None })
+    }
+
+    pub fn complete(self) {
+        if let Some(marker) = self.marker {
+            let _ = std::fs::remove_file(marker);
+        }
+    }
+
+    /// No workbench took the files. A second instance marks its marker itself.
+    pub fn refuse(self) {
+        match (self.launch, self.marker) {
+            (Some(launch), _) => launch.refused(),
+            (None, Some(marker)) => write_refusal(&marker),
+            (None, None) => {}
         }
     }
 }
 
 /// The command line's paths sorted as windowsMainService.ts `open` sorts them: folders and workspaces to open (or to
 /// add to the last active window with `--add`) and files.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct CommandLine {
     pub workspaces: Vec<PathBuf>,
     /// `--folder-uri`: `cliArgToUri` of each.
@@ -185,7 +192,7 @@ impl CommandLine {
                 _ => eprintln!("[windows] Invalid URI input string, scheme missing: {raw}"),
             }
         }
-        command_line.files.wait_marker = wait_marker(args);
+        command_line.files.wait = Wait::from_args(args);
         command_line
     }
 }
@@ -261,7 +268,7 @@ pub(crate) fn sanitized(path: &Path) -> PathBuf {
 
 /// window.ts `trackClosedWaitFiles`: the marker is deleted once every waited path's editors closed and none is dirty.
 pub(crate) struct WaitFiles {
-    marker: PathBuf,
+    wait: Wait,
     paths: Vec<PathBuf>,
     open: Vec<PathBuf>,
 }
@@ -296,9 +303,9 @@ impl Workbench {
                 (None, None) => self.open_file(file.path.clone(), true, window, cx),
             }
         }
-        let Some(marker) = files.wait_marker.clone() else { return };
+        let Some(wait) = files.wait.clone() else { return };
         if files.is_empty() {
-            self.wait_markers.push(marker);
+            self.waits.push(wait);
             return;
         }
         let paths = files.paths_to_wait_for();
@@ -314,10 +321,10 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, _| {
                 // window.ts: a marker whose editors did not open is deleted right away.
                 if !opened {
-                    let _ = std::fs::remove_file(&marker);
+                    wait.complete();
                     return;
                 }
-                workbench.wait_files.push(WaitFiles { marker, open: paths.clone(), paths });
+                workbench.wait_files.push(WaitFiles { wait, open: paths.clone(), paths });
                 workbench.release_closed_wait_files();
             });
         })
@@ -361,17 +368,14 @@ impl Workbench {
         let (done, waiting): (Vec<WaitFiles>, _) = std::mem::take(&mut self.wait_files).into_iter().partition(|wait| wait.open.is_empty() && !wait.paths.iter().any(dirty));
         self.wait_files = waiting;
         for wait in done {
-            let _ = std::fs::remove_file(&wait.marker);
+            wait.wait.complete();
         }
     }
 
     /// windowsMainService.ts `handleWaitMarkerFile`: the window used for `--wait` closed, so every marker it holds is
     /// deleted.
     pub(super) fn delete_wait_markers(&mut self) {
-        let markers = std::mem::take(&mut self.wait_markers).into_iter().chain(std::mem::take(&mut self.wait_files).into_iter().map(|wait| wait.marker));
-        for marker in markers {
-            let _ = std::fs::remove_file(marker);
-        }
+        std::mem::take(&mut self.waits).into_iter().chain(std::mem::take(&mut self.wait_files).into_iter().map(|files| files.wait)).for_each(Wait::complete);
     }
 }
 

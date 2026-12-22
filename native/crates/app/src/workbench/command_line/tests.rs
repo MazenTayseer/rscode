@@ -35,6 +35,10 @@ fn command_line(args: &[&str], cwd: &Path) -> CommandLine {
     CommandLine::from_args(&argv::parse_and_validate(&args).unwrap().0, cwd)
 }
 
+fn wait_marker(command_line: &CommandLine) -> Option<PathBuf> {
+    command_line.files.wait.as_ref().unwrap().marker.clone()
+}
+
 /// `//var/...` is `/var/...` on macOS and Linux, and a path on UNC host `var` to the check.
 #[cfg(unix)]
 fn on_unc_host(path: &Path) -> (PathBuf, String) {
@@ -63,9 +67,9 @@ fn a_wait_marker_on_a_refused_unc_host_is_left_out() {
     let (marker, host) = on_unc_host(Path::new("/tmp/marker"));
     let args = ["--wait", "--waitMarkerFilePath", marker.to_str().unwrap()];
     files::unc::restrict_unc_access_on_this_thread(Some(&[]));
-    assert_eq!(command_line(&args, Path::new("/")).files.wait_marker, None);
+    assert_eq!(wait_marker(&command_line(&args, Path::new("/"))), None);
     files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
-    assert_eq!(command_line(&args, Path::new("/")).files.wait_marker, Some(marker.clone()));
+    assert_eq!(wait_marker(&command_line(&args, Path::new("/"))), Some(marker.clone()));
     files::unc::restrict_unc_access_on_this_thread(None);
 }
 
@@ -144,7 +148,7 @@ fn the_command_line_sorts_folders_files_and_the_wait_marker() {
     assert_eq!(opened.workspaces, vec![dir.join("folder")]);
     let files = ["a.txt", "missing.txt", "missing.code-workspace"].map(|file| dir.join(file));
     assert_eq!(opened.files.open.iter().map(|file| file.path.clone()).collect::<Vec<_>>(), files);
-    assert_eq!(opened.files.wait_marker, Some(PathBuf::from("/tmp/marker")));
+    assert_eq!(wait_marker(&opened), Some(PathBuf::from("/tmp/marker")));
     assert!(opened.reuse_window);
 
     let added = command_line(&["-a", "folder"], &dir);
@@ -168,7 +172,7 @@ fn the_command_line_sorts_folders_files_and_the_wait_marker() {
     assert_eq!((diffed.files.diff, diffed.files.open), (vec![dir.join("a.txt"), dir.join("b.txt")], Vec::new()));
 
     // cli.ts sets the marker only with `--wait`.
-    assert_eq!(command_line(&["a.txt", "--waitMarkerFilePath", "/tmp/marker"], &dir).files.wait_marker, None);
+    assert!(command_line(&["a.txt", "--waitMarkerFilePath", "/tmp/marker"], &dir).files.wait.is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
