@@ -608,6 +608,22 @@ fn a_folder_uri_with_a_trailing_separator_finds_its_window(cx: &mut TestAppConte
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn each_folder_uri_opens_a_window_and_the_first_one_takes_the_wait(cx: &mut TestAppContext) {
+    let (dir, local, vfs) = local_and_vfs("cli-folder-uris");
+    let marker = dir.join("marker").to_string_lossy().into_owned();
+    let uris = [&local, &vfs].map(|workspace| workspace.folders[0].uri().to_string(false));
+    let args = ["", "--folder-uri", &uris[0], "--folder-uri", &uris[1], "--wait", "--waitMarkerFilePath", &marker].map(String::from).to_vec();
+    cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, cx));
+    cx.run_until_parked();
+    let handles = workbenches(cx);
+    let mut opened = cx.update(|cx| handles.iter().map(|handle| handle.read(cx).unwrap()).map(|workbench| (workbench.workspace().unwrap().folders[0].uri().to_string(false), workbench.wait_markers.clone())).collect::<Vec<_>>());
+    opened.sort();
+    let [first, second] = uris;
+    assert_eq!(opened, [(first, vec![PathBuf::from(marker)]), (second, Vec::new())]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `--remove` finds a local folder by either spelling, and a provider's folder saved with the separator by that one.
 #[gpui::test]
 fn folder_uris_with_a_trailing_separator_leave_the_workspace_file(cx: &mut TestAppContext) {

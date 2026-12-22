@@ -367,14 +367,12 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         }));
     }
     // shortcut: a `--folder-uri` opens in a new window, without `window.openFoldersInNewWindow`; reuse a window when a provider-backed folder is common.
-    if !folder_uris.is_empty() {
-        let (uris, mut files, profile) = (folder_uris.clone(), std::mem::take(&mut files), profile.clone());
+    for uri in folder_uris.iter().cloned() {
+        let mut request = WindowRequest { files: std::mem::take(&mut files), profile: profile.clone(), ..WindowRequest::default() };
         cx.spawn(async move |cx| {
-            for uri in uris {
-                let workspace = cx.background_executor().spawn(async move { open_folder_uri(uri, USER_DATA.get().map(PathBuf::as_path)) }).await;
-                let request = WindowRequest { workspace: Some(workspace), files: std::mem::take(&mut files), profile: profile.clone(), ..WindowRequest::default() };
-                let _ = cx.update(|cx| open_window_request(None, request, cx));
-            }
+            let workspace = cx.background_executor().spawn(async move { open_folder_uri(uri, USER_DATA.get().map(PathBuf::as_path)) }).await;
+            request.workspace = Some(workspace);
+            let _ = cx.update(|cx| open_window_request(None, request, cx));
         })
         .detach();
     }

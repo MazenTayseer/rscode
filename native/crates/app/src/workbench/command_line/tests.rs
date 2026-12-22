@@ -289,13 +289,15 @@ fn another_folders_workspace_data_is_not_moved() {
     std::fs::create_dir_all(dir.join("other/project")).unwrap();
     std::fs::create_dir_all(dir.join("project")).unwrap();
     std::os::unix::fs::symlink(dir.join("other/target"), dir.join("link")).unwrap();
-    let given = dir.join("link/../project");
-    let backups = dir.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::folder(given.clone())));
-    std::fs::create_dir_all(&backups).unwrap();
-    super::move_workspace_data(&dir, &given, &dir.join("project"), config::workspace::Workspace::folder);
-    let kept = backups.exists();
+    let kept = ["project", "missing"].map(|name| {
+        let given = dir.join("link/..").join(name);
+        let backups = dir.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::folder(given.clone())));
+        std::fs::create_dir_all(&backups).unwrap();
+        super::move_workspace_data(&dir, &given, &dir.join(name), config::workspace::Workspace::folder);
+        backups.exists()
+    });
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(kept);
+    assert_eq!(kept, [true, true]);
 }
 
 /// The workspace id reads the folder's birth time, which would reach the host.

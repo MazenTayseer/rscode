@@ -201,7 +201,7 @@ fn move_workspace_data(user_data: &Path, given: &Path, sanitized: &Path, workspa
     }
     // `components` drops the trailing separator, which a workspace file does not resolve with.
     let place = |path: &Path| path.components().collect::<PathBuf>().canonicalize().ok();
-    if place(given) != place(sanitized) {
+    if place(given).is_none_or(|given| Some(given) != place(sanitized)) {
         return;
     }
     let id = |path: &Path| exthost::session::workspace_id(&workspace(path.to_path_buf()));
