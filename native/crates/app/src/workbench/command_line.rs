@@ -3,6 +3,9 @@
 
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -72,6 +75,31 @@ pub(crate) fn write_refusal(marker: &Path) {
     }
 }
 
+/// The refusals still being written.
+static REFUSALS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Runs `write` on `thread`, as the marker may be on a share that does not answer; here when no thread starts.
+fn write_on(thread: std::thread::Builder, write: impl Fn() + Send + Sync + 'static) {
+    let write = Arc::new(write);
+    let on_thread = write.clone();
+    match thread.spawn(move || on_thread()) {
+        Ok(refusal) => {
+            let mut refusals = REFUSALS.lock().unwrap();
+            refusals.retain(|refusal| !refusal.is_finished());
+            refusals.push(refusal);
+        }
+        Err(_) => write(),
+    }
+}
+
+/// Before the process exits: until every refusal is written, 5 s at most.
+pub(crate) fn wait_for_refusals() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while REFUSALS.lock().unwrap().iter().any(|refusal| !refusal.is_finished()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// `--wait` of a command line: its marker file (none on a UNC host that is not allowed) and, from a second instance, the
 /// connection that ends the wait once dropped.
 #[derive(Clone)]
@@ -102,7 +130,7 @@ impl Wait {
     pub fn refuse(self) {
         match (self.launch, self.marker) {
             (Some(launch), _) => launch.refused(),
-            (None, Some(marker)) => write_refusal(&marker),
+            (None, Some(marker)) => write_on(std::thread::Builder::new().name("refuse-wait".into()), move || write_refusal(&marker)),
             (None, None) => {}
         }
     }

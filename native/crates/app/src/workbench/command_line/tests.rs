@@ -93,6 +93,31 @@ fn refusing_a_wait_changes_only_an_empty_marker_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_refusal_that_blocks_holds_up_the_exit_but_not_its_caller() {
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let (written, blocked) = (std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), std::sync::Mutex::new(blocked));
+    let done = written.clone();
+    super::write_on(std::thread::Builder::new(), move || {
+        let _ = blocked.lock().unwrap().recv_timeout(std::time::Duration::from_secs(3));
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert!(!written.load(std::sync::atomic::Ordering::SeqCst));
+    release.send(()).unwrap();
+    super::wait_for_refusals();
+    assert!(written.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refusal_is_written_though_no_thread_starts() {
+    let written = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = written.clone();
+    // More stack than there is address space.
+    super::write_on(std::thread::Builder::new().stack_size(1 << 50), move || done.store(true, std::sync::atomic::Ordering::SeqCst));
+    assert!(written.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 /// windowsMainService.ts `onUNCHostNotAllowed`: Cancel opens nothing, Learn More asks again, Allow opens the path.
 #[cfg(unix)]
 #[gpui::test]

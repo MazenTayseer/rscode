@@ -477,6 +477,7 @@ fn a_folder_opened_in_a_full_screen_window_keeps_it_in_full_screen(cx: &mut Test
 
 /// Whether the `--wait` of `marker` was refused.
 fn refused(marker: &Path) -> bool {
+    crate::workbench::command_line::wait_for_refusals();
     std::fs::read_to_string(marker).is_ok_and(|text| text == "refused")
 }
 

@@ -264,8 +264,8 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some(false) => {
-            if let Some(wait) = own_wait() {
-                wait.refuse();
+            if let Some(marker) = own_wait().and_then(|wait| wait.marker) {
+                workbench::command_line::write_refusal(&marker);
             }
             anyhow::bail!("the running instance is loading a window or quitting and opened nothing");
         }
@@ -396,6 +396,7 @@ fn main() -> anyhow::Result<()> {
         }
         if opens_startup && let Err(error) = open_window(startup, cx) {
             eprintln!("{error:#}");
+            workbench::command_line::wait_for_refusals();
             std::process::exit(1);
         }
         // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
@@ -423,6 +424,7 @@ fn main() -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&socket);
     }
     exthost::wait_for_exits();
+    workbench::command_line::wait_for_refusals();
     Ok(())
 }
 
