@@ -94,8 +94,14 @@ fn write_on(thread: std::thread::Builder, write: impl Fn() + Send + Sync + 'stat
 
 /// Before the process exits: until every refusal is written, 5 s at most.
 pub(crate) fn wait_for_refusals() {
+    wait_for_refusals_with(|| {});
+}
+
+/// `unfinished` runs each time a refusal is found unfinished.
+fn wait_for_refusals_with(mut unfinished: impl FnMut()) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while REFUSALS.lock().unwrap().iter().any(|refusal| !refusal.is_finished()) && Instant::now() < deadline {
+        unfinished();
         std::thread::sleep(Duration::from_millis(5));
     }
 }

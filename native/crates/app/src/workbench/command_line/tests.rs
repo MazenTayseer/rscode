@@ -99,15 +99,17 @@ fn a_refusal_that_blocks_holds_up_the_exit_but_not_its_caller() {
     let (written, blocked) = (std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), std::sync::Mutex::new(blocked));
     let done = written.clone();
     super::write_on(std::thread::Builder::new(), move || {
-        let _ = blocked.lock().unwrap().recv_timeout(std::time::Duration::from_secs(3));
-        // Still unfinished when the wait starts, so a wait that returns at once fails below.
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        let _ = blocked.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30));
         done.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     assert!(!written.load(std::sync::atomic::Ordering::SeqCst));
-    release.send(()).unwrap();
-    super::wait_for_refusals();
-    assert!(written.load(std::sync::atomic::Ordering::SeqCst));
+    // Released only once the wait found it unfinished.
+    let mut waited = false;
+    super::wait_for_refusals_with(|| {
+        waited = true;
+        let _ = release.send(());
+    });
+    assert!(waited && written.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 #[cfg(unix)]

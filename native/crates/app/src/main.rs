@@ -248,23 +248,22 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let command_line = argv::parse_and_validate(&args[1..]).ok().map(|(parsed, _)| parsed);
-    let extensions_folder = |parsed: &argv::ParsedArgs| parsed.non_empty_string("extensions-dir").map_or_else(|| portable::extensions_folder(&user_data), PathBuf::from);
-    let own_wait = || {
-        let parsed = command_line.as_ref()?;
-        #[cfg(windows)]
-        configure_unc_access(&user_data, &extensions_folder(parsed));
-        Wait::from_args(parsed)
-    };
+    // Elsewhere the CLI sees this process's exit code (cli.rs `wait_until_deleted`), so the marker, which may be on a UNC
+    // host, is left alone.
+    #[cfg(target_os = "macos")]
+    let own_marker = || Wait::from_args(command_line.as_ref()?)?.marker;
     match launch::send_to_running_instance(&socket, &args, &working_dir, command_line.as_ref().is_some_and(Wait::is_requested)) {
         Some(true) => {
             // The running instance deletes it, unless it crashed.
-            if let Some(wait) = own_wait() {
-                wait.complete();
+            #[cfg(target_os = "macos")]
+            if let Some(marker) = own_marker() {
+                let _ = std::fs::remove_file(marker);
             }
             return Ok(());
         }
         Some(false) => {
-            if let Some(marker) = own_wait().and_then(|wait| wait.marker) {
+            #[cfg(target_os = "macos")]
+            if let Some(marker) = own_marker() {
                 workbench::command_line::write_refusal(&marker);
             }
             anyhow::bail!("the running instance is loading a window or quitting and opened nothing");
@@ -299,7 +298,7 @@ fn main() -> anyhow::Result<()> {
         }
         Err(error) => anyhow::bail!(error),
     };
-    let extensions_folder = extensions_folder(&parsed);
+    let extensions_folder = parsed.non_empty_string("extensions-dir").map_or_else(|| portable::extensions_folder(&user_data), PathBuf::from);
     // Before the command line: its paths and `--wait` marker may be on an allowed UNC host.
     #[cfg(windows)]
     configure_unc_access(&user_data, &extensions_folder);

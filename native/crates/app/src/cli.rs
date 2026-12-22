@@ -208,7 +208,7 @@ fn spawn_app(argv: &[String], shows_output: bool) -> std::io::Result<std::proces
 
 /// cli.ts `--wait`: true once the marker is deleted (pfs.ts `whenDeleted`, checked each second) or, with
 /// `ends_with_child`, the launched process ended (not on macOS, where it is `open`), false when the launch failed or was
-/// refused (command_line.rs `write_refusal`).
+/// refused (command_line.rs `write_refusal`). A marker on a UNC host is not deleted here: the app may not allow the host.
 fn wait_until_deleted(marker: Option<&Path>, child: &mut std::process::Child, ends_with_child: bool) -> bool {
     let Some(marker) = marker else { return true };
     loop {
@@ -216,7 +216,9 @@ fn wait_until_deleted(marker: Option<&Path>, child: &mut std::process::Child, en
         let Ok(metadata) = marker.metadata() else { return true };
         let refused = metadata.len() > 0 || status.is_some_and(|status| !status.success());
         if refused || (ends_with_child && status.is_some()) {
-            let _ = std::fs::remove_file(marker);
+            if files::unc::unc_access_error(&marker.to_string_lossy(), &[]).is_none() {
+                let _ = std::fs::remove_file(marker);
+            }
             return !refused;
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -510,6 +512,13 @@ mod tests {
         std::fs::write(&marker, "").unwrap();
         assert!(wait_on("true", true), "the launched process ended");
         assert!(!marker.exists(), "the CLI deletes its marker");
+        // `//host/share/...`, which Unix reads as the same local file.
+        let on_unc_host = std::path::PathBuf::from(format!("/{}", marker.display()));
+        std::fs::write(&marker, "").unwrap();
+        let mut launch = std::process::Command::new("false").spawn().unwrap();
+        assert!(!super::wait_until_deleted(Some(&on_unc_host), &mut launch, true), "the launch failed");
+        assert!(marker.exists(), "a marker on a UNC host is left");
+        std::fs::remove_file(&marker).unwrap();
     }
 
     #[test]
