@@ -277,13 +277,17 @@ fn main() -> anyhow::Result<()> {
         }
         Err(error) => anyhow::bail!(error),
     };
+    let extensions_folder = parsed.non_empty_string("extensions-dir").map_or_else(|| portable::extensions_folder(&user_data), PathBuf::from);
+    // Before the command line: its paths may be on an allowed UNC host.
+    #[cfg(windows)]
+    configure_unc_access(&user_data, &extensions_folder);
     let positional = &parsed.positional;
     // windowsMainService.ts keeps the path as given (no realpath), so /var stays /var on macOS; a file path alone
     // opens an empty window with the file.
     let mut command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
     // The first start has no window to remove from: windowsMainService.ts opens the folders instead.
     command_line.without_window();
-    let workspace = command_line.workspaces.into_iter().next().map(Workspace::open).or_else(|| command_line.folder_uris.into_iter().next().map(Workspace::folder_uri));
+    let workspace = command_line.workspaces.into_iter().next().map(Workspace::open).or_else(|| command_line.folder_uris.into_iter().next().map(|uri| workbench::command_line::open_folder_uri(uri, Some(&user_data))));
     let files = command_line.files;
     let development = ExtensionDevelopment::from_args(&args)?;
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
@@ -299,9 +303,6 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/willLoadExtensions");
     let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
-    let extensions_folder = parsed.non_empty_string("extensions-dir").map_or_else(|| portable::extensions_folder(&user_data), PathBuf::from);
-    #[cfg(windows)]
-    configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
     std::fs::create_dir_all(&extensions_folder)?;
     UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;

@@ -595,6 +595,40 @@ fn a_window_of_the_last_session_comes_back_once_on_its_sanitized_path() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `--folder-uri <folder>/` comes to the window `<folder>` opened.
+#[gpui::test]
+fn a_folder_uri_with_a_trailing_separator_finds_its_window(cx: &mut TestAppContext) {
+    let (dir, local, _) = local_and_vfs("cli-folder-uri-separator");
+    let uri = local.folders[0].uri().to_string(false);
+    for uri in [uri.clone(), format!("{uri}/")] {
+        cx.update(|cx| super::start_open_window(vec![String::new(), "--folder-uri".into(), uri], dir.clone(), false, false, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(open_workspaces(cx), [Some(local)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `--remove` finds a local folder by either spelling, and a provider's folder saved with the separator by that one.
+#[gpui::test]
+fn folder_uris_with_a_trailing_separator_leave_the_workspace_file(cx: &mut TestAppContext) {
+    let (dir, local, _) = local_and_vfs("cli-remove-uri-separator");
+    let provider = "vscode-vfs://github/repo/";
+    let local_uri = format!("{}/", local.folders[0].uri().to_string(false));
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, json!({ "folders": [{ "path": "p" }, { "uri": provider }, { "path": "p/sub" }] }).to_string()).unwrap();
+    let workspace = config::workspace::Workspace::from_file(file.clone());
+    open_workspace(&workspace, cx);
+    cx.run_until_parked();
+    let window = workbenches(cx)[0];
+    cx.update(|cx| window.read(cx).unwrap().settings.lock().unwrap().workspace = Some(workspace));
+    let args = ["", "--remove", "--folder-uri", provider, "--folder-uri", &local_uri].map(String::from).to_vec();
+    cx.update(|cx| super::start_open_window(args, dir.clone(), false, false, cx));
+    cx.run_until_parked();
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(saved["folders"], json!([{ "path": "p/sub" }]));
+}
+
 /// Before paths were sanitized `code .` stored `<cwd>/.`, and the window's id hashed those bytes: on restore its hot-exit
 /// backups move to the sanitized folder's id, and workspace storage already under that id stays as it is.
 #[test]

@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-use config::workspace::Workspace;
 use exthost::HostShutdown;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use futures::channel::oneshot;
@@ -16,7 +15,7 @@ use objc2_foundation::NSString;
 use serde_json::Value;
 
 use super::Workbench;
-use super::command_line::{CommandLine, FileToOpen, FilesToOpen};
+use super::command_line::{CommandLine, FileToOpen, FilesToOpen, USER_DATA, open_folder_uri, sanitize_folder_uri};
 use super::lifecycle::ShutdownReason;
 use super::workspace_actions::{OpenConfig, Openable};
 use crate::commands::Outcome;
@@ -362,15 +361,22 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         removed_in_window = true;
         drop(handle.update(cx, |workbench, window, cx| {
             let existing = workbench.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
-            let to_remove = super::workspace_editing::workspace_folders_to_remove(&existing, folders_to_remove, folder_uris_to_remove);
+            let to_remove = super::workspace_editing::workspace_folders_to_remove(&existing, folders_to_remove, folder_uris_to_remove.into_iter().map(sanitize_folder_uri).collect());
             workbench.remove_workspace_folders(&to_remove, false, window, cx);
             window.activate_window();
         }));
     }
     // shortcut: a `--folder-uri` opens in a new window, without `window.openFoldersInNewWindow`; reuse a window when a provider-backed folder is common.
-    for uri in folder_uris.iter().cloned() {
-        let files = std::mem::take(&mut files);
-        open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), ..WindowRequest::default() }, cx);
+    if !folder_uris.is_empty() {
+        let (uris, mut files, profile) = (folder_uris.clone(), std::mem::take(&mut files), profile.clone());
+        cx.spawn(async move |cx| {
+            for uri in uris {
+                let workspace = cx.background_executor().spawn(async move { open_folder_uri(uri, USER_DATA.get().map(PathBuf::as_path)) }).await;
+                let request = WindowRequest { workspace: Some(workspace), files: std::mem::take(&mut files), profile: profile.clone(), ..WindowRequest::default() };
+                let _ = cx.update(|cx| open_window_request(None, request, cx));
+            }
+        })
+        .detach();
     }
     if parsed.positional.is_empty() && (!folder_uris.is_empty() || (removed_in_window && files.wait_marker.is_none())) {
         return;

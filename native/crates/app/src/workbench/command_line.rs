@@ -3,6 +3,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use config::workspace::Workspace;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
@@ -11,6 +12,7 @@ use super::workspace_actions::Openable;
 use crate::argv::{ParsedArgs, parse_line_and_column_aware};
 use crate::commands::Outcome;
 use crate::editor::uri_value;
+use crate::uri::Uri;
 
 /// `IPathToOpen` of a file: its `--goto` line and column become the editor's selection.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,13 +48,13 @@ impl FilesToOpen {
 #[derive(Debug, Default)]
 pub(crate) struct CommandLine {
     pub workspaces: Vec<PathBuf>,
-    /// `--folder-uri`: `cliArgToUri` of each.
-    pub folder_uris: Vec<crate::uri::Uri>,
+    /// `--folder-uri`: `cliArgToUri` of each, for `open_folder_uri`.
+    pub folder_uris: Vec<Uri>,
     pub folders_to_add: Vec<PathBuf>,
     /// `--remove`: the folders to remove from the last active window.
     pub folders_to_remove: Vec<PathBuf>,
     /// `--remove --folder-uri`: the folders of other schemes to remove from the last active window.
-    pub folder_uris_to_remove: Vec<crate::uri::Uri>,
+    pub folder_uris_to_remove: Vec<Uri>,
     pub files: FilesToOpen,
     pub new_window: bool,
     pub reuse_window: bool,
@@ -104,13 +106,10 @@ impl CommandLine {
         }
         command_line.files.open = files;
         for raw in args.strings("folder-uri") {
-            match crate::uri::Uri::parse(raw) {
+            match Uri::parse(raw) {
                 Ok(mut uri) if !uri.scheme.is_empty() => {
                     if uri.path.is_empty() {
                         uri.path = "/".into();
-                    }
-                    if uri.scheme == "file" {
-                        uri = crate::uri::Uri::file_or_given(&sanitize_file_path(Path::new(&uri.fs_path()), cwd).to_string_lossy());
                     }
                     match args.flag("remove") {
                         true => command_line.folder_uris_to_remove.push(uri),
@@ -147,6 +146,15 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
 /// is one `/` (`posix.normalize`), except while a test emulates Windows' UNC checks, for which it is a UNC root as
 /// Windows keeps `\\host\share`.
 pub(crate) fn sanitize_file_path(candidate: &Path, cwd: &Path) -> PathBuf {
+    let (joined, sanitized) = joined_and_sanitized(candidate, cwd);
+    if let Some(user_data) = USER_DATA.get() {
+        move_workspace_data(user_data, &joined, &sanitized, Workspace::unread);
+    }
+    sanitized
+}
+
+/// `candidate` made absolute against `cwd`, and that path sanitized.
+fn joined_and_sanitized(candidate: &Path, cwd: &Path) -> (PathBuf, PathBuf) {
     // `isAbsolute`: on Windows a root without a drive (`\folder`) is absolute too.
     let joined = match candidate.has_root() {
         true => candidate.to_path_buf(),
@@ -161,23 +169,42 @@ pub(crate) fn sanitize_file_path(candidate: &Path, cwd: &Path) -> PathBuf {
         true => [std::ffi::OsStr::new("/"), sanitized.as_os_str()].into_iter().collect::<std::ffi::OsString>().into(),
         false => sanitized,
     };
-    // `Path` equality ignores a trailing `.` or `/`; the id hashes the bytes.
-    if joined.as_os_str() != sanitized.as_os_str()
-        && let Some(user_data) = USER_DATA.get()
-    {
-        move_workspace_data(user_data, &joined, &sanitized);
+    (joined, sanitized)
+}
+
+/// windowsMainService.ts `resolveOpenable`: a `file` folder's path is sanitized, another scheme's folder stays as given.
+pub(crate) fn sanitize_folder_uri(uri: Uri) -> Uri {
+    match uri.scheme == "file" {
+        true => Uri::file_or_given(&joined_and_sanitized(Path::new(&uri.fs_path()), Path::new("")).1.to_string_lossy()),
+        false => uri,
     }
-    sanitized
+}
+
+/// The workspace of a `--folder-uri`, with the data stored under the URI as given. Reads the disk.
+pub(crate) fn open_folder_uri(uri: Uri, user_data: Option<&Path>) -> Workspace {
+    let given = PathBuf::from(uri.fs_path());
+    let uri = sanitize_folder_uri(uri);
+    if let Some(user_data) = user_data.filter(|_| uri.scheme == "file") {
+        move_workspace_data(user_data, &given, Path::new(&uri.fs_path()), Workspace::folder);
+    }
+    Workspace::folder_uri(uri)
 }
 
 /// Until paths were sanitized on open and restore, a window kept its path as given (`code .` stored `<cwd>/.`) and its
 /// workspace id hashed those bytes: its backups and workspace storage move to the sanitized path's id, unless that id
-/// has its own. Not on a UNC host that is not allowed, which the ids would reach.
-fn move_workspace_data(user_data: &Path, given: &Path, sanitized: &Path) {
-    if [given, sanitized].into_iter().any(|path| !files::unc::is_unc_access_allowed(path)) {
+/// has its own. Not on a UNC host that is not allowed, which the ids would reach, nor where a `..` after a symlink makes
+/// them two places. `workspace` is what opens at a path.
+fn move_workspace_data(user_data: &Path, given: &Path, sanitized: &Path, workspace: impl Fn(PathBuf) -> Workspace) {
+    // `Path` equality ignores a trailing `.` or `/`; the id hashes the bytes.
+    if given.as_os_str() == sanitized.as_os_str() || [given, sanitized].into_iter().any(|path| !files::unc::is_unc_access_allowed(path)) {
         return;
     }
-    let id = |path: &Path| exthost::session::workspace_id(&config::workspace::Workspace::unread(path.to_path_buf()));
+    // `components` drops the trailing separator, which a workspace file does not resolve with.
+    let place = |path: &Path| path.components().collect::<PathBuf>().canonicalize().ok();
+    if place(given) != place(sanitized) {
+        return;
+    }
+    let id = |path: &Path| exthost::session::workspace_id(&workspace(path.to_path_buf()));
     let (old, new) = (id(given), id(sanitized));
     for home in [user_data.join("Backups"), user_data.join("User/workspaceStorage")] {
         let (from, to) = (home.join(&old), home.join(&new));

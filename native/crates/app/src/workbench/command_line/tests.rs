@@ -257,11 +257,45 @@ fn folder_uris_keep_their_scheme_and_a_root_path() {
 fn a_file_folder_uri_loses_its_trailing_separator() {
     let folder = std::env::temp_dir().join("src");
     let file = crate::uri::Uri::file(&folder.to_string_lossy()).to_string(false);
-    let args = ["--folder-uri", &format!("{file}/"), "--folder-uri", "vscode-vfs://github/repo/"];
-    let uris = |uris: Vec<crate::uri::Uri>| uris.iter().map(|uri| uri.to_string(false)).collect::<Vec<_>>();
-    assert_eq!(uris(command_line(&args, Path::new("/")).folder_uris), [file.as_str(), "vscode-vfs://github/repo/"]);
-    let removed = command_line(&[&["--remove"], &args[..]].concat(), Path::new("/"));
-    assert_eq!(uris(removed.folder_uris_to_remove), [file.as_str(), "vscode-vfs://github/repo/"]);
+    let sanitized = |uri: &str| super::sanitize_folder_uri(crate::uri::Uri::parse(uri).unwrap()).to_string(false);
+    assert_eq!(sanitized(&format!("{file}/")), file);
+    assert_eq!(sanitized("vscode-vfs://github/repo/"), "vscode-vfs://github/repo/");
+}
+
+/// The state of a folder opened with a trailing separator was stored under that spelling, as a folder's whatever its name.
+#[test]
+fn a_folder_uri_opens_with_the_data_of_its_given_spelling() {
+    let dir = std::env::temp_dir().join(format!("rscode-cli-folder-uri-data-{}", std::process::id()));
+    let folder = dir.join("project.code-workspace");
+    std::fs::create_dir_all(&folder).unwrap();
+    let backups = |path: PathBuf| dir.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::folder(path)));
+    let uri = crate::uri::Uri::parse(&format!("{}/", crate::uri::Uri::file(&folder.to_string_lossy()).to_string(false))).unwrap();
+    let given = backups(PathBuf::from(uri.fs_path()));
+    std::fs::create_dir_all(&given).unwrap();
+    command_line(&["--folder-uri", &uri.to_string(false)], &dir);
+    assert!(given.exists(), "reading the command line moves nothing");
+    let opened = super::open_folder_uri(uri, Some(&dir));
+    let moved = (given.exists(), backups(opened.folders[0].fs_path().to_path_buf()).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!((opened.file, moved), (None, (false, true)));
+}
+
+/// `..` after a symlink leaves the link's target on disk, but the link itself in the sanitized path.
+#[cfg(unix)]
+#[test]
+fn another_folders_workspace_data_is_not_moved() {
+    let dir = std::env::temp_dir().join(format!("rscode-cli-symlink-data-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("other/target")).unwrap();
+    std::fs::create_dir_all(dir.join("other/project")).unwrap();
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    std::os::unix::fs::symlink(dir.join("other/target"), dir.join("link")).unwrap();
+    let given = dir.join("link/../project");
+    let backups = dir.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::folder(given.clone())));
+    std::fs::create_dir_all(&backups).unwrap();
+    super::move_workspace_data(&dir, &given, &dir.join("project"), config::workspace::Workspace::folder);
+    let kept = backups.exists();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(kept);
 }
 
 /// The workspace id reads the folder's birth time, which would reach the host.
@@ -275,10 +309,10 @@ fn workspace_data_of_a_refused_unc_host_is_not_moved() {
     let backups = |path: &Path| dir.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::unread(path.to_path_buf())));
     std::fs::create_dir_all(backups(&given)).unwrap();
     files::unc::restrict_unc_access_on_this_thread(Some(&[]));
-    super::move_workspace_data(&dir, &given, &sanitized);
+    super::move_workspace_data(&dir, &given, &sanitized, |_| panic!("the id of a refused path is computed"));
     let moved_while_refused = backups(&sanitized).exists();
     files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
-    super::move_workspace_data(&dir, &given, &sanitized);
+    super::move_workspace_data(&dir, &given, &sanitized, config::workspace::Workspace::unread);
     files::unc::restrict_unc_access_on_this_thread(None);
     let moved_once_allowed = backups(&sanitized).exists();
     std::fs::remove_dir_all(&dir).unwrap();
