@@ -100,6 +100,8 @@ fn a_refusal_that_blocks_holds_up_the_exit_but_not_its_caller() {
     let done = written.clone();
     super::write_on(std::thread::Builder::new(), move || {
         let _ = blocked.lock().unwrap().recv_timeout(std::time::Duration::from_secs(3));
+        // Still unfinished when the wait starts, so a wait that returns at once fails below.
+        std::thread::sleep(std::time::Duration::from_millis(500));
         done.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     assert!(!written.load(std::sync::atomic::Ordering::SeqCst));
