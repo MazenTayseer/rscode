@@ -252,7 +252,7 @@ fn main() -> anyhow::Result<()> {
     // host, is left alone.
     #[cfg(target_os = "macos")]
     let own_marker = || Wait::from_args(command_line.as_ref()?)?.marker;
-    match launch::send_to_running_instance(&socket, &args, &working_dir, command_line.as_ref().is_some_and(Wait::is_requested)) {
+    match launch::send_to_running_instance(&socket, &args, &working_dir, command_line.as_ref().and_then(Wait::marker_path).as_deref()) {
         Some(true) => {
             // The running instance deletes it, unless it crashed.
             #[cfg(target_os = "macos")]

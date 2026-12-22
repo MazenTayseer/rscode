@@ -30,7 +30,7 @@ pub(crate) struct Answer(Arc<Stream>);
 
 impl Answer {
     pub fn taken(&self) {
-        let _ = writeln!(&*self.0, "ok");
+        let _ = writeln!(&*self.0, "{TAKEN}");
     }
 
     pub fn refused(&self) {
@@ -95,10 +95,10 @@ fn windows_pipe_name(user_data: &Path, version: &str) -> PathBuf {
     PathBuf::from(format!(r"\\.\pipe\{scope}-{version}-main-sock"))
 }
 
-/// A second instance: whether the running one took the arguments or refused them, with `wait` once their files closed or
-/// it quit. None when no instance listens (a stale socket is removed then, as main.ts does on `ECONNREFUSED`) or it quit
+/// A second instance: whether the running one took the arguments or refused them, with the marker of a `--wait` once their
+/// files closed or it quit. None when no instance listens (a stale socket is removed then, as main.ts does on `ECONNREFUSED`) or it quit
 /// before it answered.
-pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait: bool) -> Option<bool> {
+pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait_marker: Option<&Path>) -> Option<bool> {
     let Ok(mut stream) = Stream::connect(socket) else {
         #[cfg(unix)]
         let _ = std::fs::remove_file(socket);
@@ -118,17 +118,28 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait
     if reader.read_line(&mut answer).ok()? == 0 {
         return None;
     }
-    if wait && answer.trim_end() != REFUSED {
+    if let Some(marker) = wait_marker.filter(|_| answer.trim_end() != REFUSED) {
         // `open` started this process as an app: no Dock icon while it waits.
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             objc2_app_kit::NSApplication::sharedApplication(mtm).setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Prohibited);
         }
-        answer.clear();
-        let _ = reader.read_line(&mut answer);
+        if answer.trim_end() == TAKEN {
+            answer.clear();
+            let _ = reader.read_line(&mut answer);
+        } else {
+            // A running app from before `TAKEN`, as after an update (the socket is shared by all of 1.15x), answers `ok` and
+            // closes the connection at once. It deletes the marker once the files closed.
+            while marker.exists() {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
     }
     Some(answer.trim_end() != REFUSED)
 }
+
+/// The answer to a launch that opens; a `--wait` keeps the connection after it.
+const TAKEN: &str = "taken";
 
 /// The answer to a launch that opens nothing.
 const REFUSED: &str = "refused";
@@ -270,11 +281,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rscode-launch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
-        assert_eq!(send_to_running_instance(&socket, &[], &dir, false), None, "nothing listens yet");
+        assert_eq!(send_to_running_instance(&socket, &[], &dir, None), None, "nothing listens yet");
         #[cfg(unix)]
         {
             std::fs::write(&socket, "").unwrap();
-            assert_eq!(send_to_running_instance(&socket, &[], &dir, false), None);
+            assert_eq!(send_to_running_instance(&socket, &[], &dir, None), None);
             assert!(!socket.exists(), "a stale socket file is removed");
         }
         let mut launches = listen(&socket).unwrap();
@@ -283,7 +294,7 @@ mod tests {
         for answer in [Some(true), Some(false), None] {
             let second = std::thread::spawn({
                 let (socket, args) = (socket.clone(), args.clone());
-                move || send_to_running_instance(&socket, &args, Path::new("/tmp"), false)
+                move || send_to_running_instance(&socket, &args, Path::new("/tmp"), None)
             });
             let Some(Launch::Open { args: sent, cwd, answer: connection, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
             assert_eq!((sent, cwd), (args.clone(), PathBuf::from("/tmp")));
@@ -316,7 +327,7 @@ mod tests {
         let mut instances = Vec::new();
         for name in ["completed", "refused", "refused first"] {
             let socket = socket.clone();
-            let instance = std::thread::spawn(move || send_to_running_instance(&socket, &[name.to_owned()], Path::new("/tmp"), true));
+            let instance = std::thread::spawn(move || send_to_running_instance(&socket, &[name.to_owned()], Path::new("/tmp"), Some(Path::new("/tmp"))));
             let Some(Launch::Open { args, answer, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
             assert_eq!(args, [name], "read while the others wait");
             if name == "refused first" {
@@ -333,6 +344,32 @@ mod tests {
             instance.join().unwrap()
         });
         assert_eq!(ended.collect::<Vec<_>>(), [Some(true), Some(false), Some(false)]);
+        #[cfg(unix)]
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Releases up to 1.151.0.5 answer `ok` and close the connection once they read a launch.
+    #[test]
+    fn a_wait_on_an_older_running_app_ends_with_its_marker() {
+        let dir = std::env::temp_dir().join(format!("rscode-older-launch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (socket, marker) = (socket_path(&dir), dir.join("marker"));
+        std::fs::write(&marker, "").unwrap();
+        let mut launches = listen(&socket).unwrap();
+        let instance = std::thread::spawn({
+            let (socket, marker) = (socket.clone(), marker.clone());
+            move || {
+                let taken = send_to_running_instance(&socket, &[], Path::new("/tmp"), Some(&marker));
+                (taken, marker.exists())
+            }
+        });
+        let Some(Launch::Open { answer, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
+        writeln!(&*answer.0, "ok").unwrap();
+        drop(answer);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::remove_file(&marker).unwrap();
+        assert_eq!(instance.join().unwrap(), (Some(true), false), "it waits until the older app deletes the marker");
         #[cfg(unix)]
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

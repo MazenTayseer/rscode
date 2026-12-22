@@ -115,12 +115,13 @@ pub(crate) struct Wait {
 }
 
 impl Wait {
-    pub fn is_requested(args: &ParsedArgs) -> bool {
-        args.flag("wait") && args.string("waitMarkerFilePath").is_some()
+    /// The marker as given, on whatever host.
+    pub fn marker_path(args: &ParsedArgs) -> Option<PathBuf> {
+        args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from)
     }
 
     pub fn from_args(args: &ParsedArgs) -> Option<Wait> {
-        let marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from)?;
+        let marker = Self::marker_path(args)?;
         // Changing or deleting the marker would reach its host.
         let allowed = files::unc::check_unc_access(&marker).inspect_err(|error| eprintln!("[windows] Invalid path provided: {}, {error}", marker.display())).is_ok();
         Some(Wait { marker: allowed.then_some(marker), launch: None })
@@ -353,9 +354,9 @@ impl Workbench {
                 };
             }
             let _ = workbench.update(cx, |workbench, _| {
-                // window.ts: a marker whose editors did not open is deleted right away.
+                // Port decision: window.ts deletes the marker here, which reports the wait as complete.
                 if !opened {
-                    wait.complete();
+                    wait.refuse();
                     return;
                 }
                 workbench.wait_files.push(WaitFiles { wait, open: paths.clone(), paths });

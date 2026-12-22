@@ -243,6 +243,19 @@ fn the_wait_marker_is_deleted_once_its_editors_close(cx: &mut TestAppContext) {
     assert!(!marker.exists());
 }
 
+#[gpui::test]
+fn a_wait_whose_editors_all_fail_to_open_is_refused(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-failed", cx);
+    let marker = dir.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    let merge = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "--merge", "a.txt", "b.txt", "c.txt", "d.txt"], &dir);
+    std::fs::remove_file(dir.join("b.txt")).unwrap();
+    open(&workbench, cx, merge);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active_merge().is_none()));
+    super::wait_for_refusals();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "refused");
+}
+
 /// editor.ts `whenEditorClosed`: the first close of an editor of the file releases the wait, a move does not.
 #[gpui::test]
 fn the_wait_marker_is_deleted_when_one_of_two_editors_of_its_file_closes(cx: &mut TestAppContext) {
