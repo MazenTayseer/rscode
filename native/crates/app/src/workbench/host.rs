@@ -43,6 +43,15 @@ impl RelaunchSplash {
     }
 }
 
+/// The files of a load until its vetoes clear: a load that never starts refuses their `--wait`.
+struct PendingFiles(FilesToOpen);
+
+impl Drop for PendingFiles {
+    fn drop(&mut self) {
+        self.0.refuse_wait();
+    }
+}
+
 /// The window closed or the app quit before the load.
 impl Drop for RelaunchSplash {
     fn drop(&mut self) {
@@ -175,10 +184,9 @@ impl Workbench {
     /// `relaunch` with `config`'s forced profile (`forceProfile`, `forceTempProfile`) and `noRecentEntry`.
     pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, workspace: Option<config::workspace::Workspace>, files: FilesToOpen, config: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let (forced_profile, no_recent_entry) = (config.profile.clone(), config.no_recent_entry);
-        // windowsMainService.ts `handleWaitMarkerFile`: until the vetoes clear, and after one, `--wait` waits for this
-        // workbench to close or load another.
-        self.wait_markers.extend(files.wait_marker.clone());
+        let mut pending = PendingFiles(files);
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
+            let files = std::mem::take(&mut pending.0);
             let ended = workbench.lifecycle.session_ended.take();
             let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && workspace.is_none());
             // A reload keeps the window's command line profile, or its transient one; another folder in this window
@@ -202,8 +210,6 @@ impl Workbench {
             let request = WindowRequest { workspace, backup_folder, profile, files, development, host_debug, no_recent_entry, native_title_bar: Some(workbench.native_title_bar), ..WindowRequest::default() };
             let activate = reason == ShutdownReason::Load;
             workbench.lifecycle.window_closed = true;
-            // The splash holds the request's own marker now.
-            workbench.wait_markers.retain(|marker| request.files.wait_marker.as_ref() != Some(marker));
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             // partsSplash.ts `background`: `editorBackground`, which every theme kind has a default for.
@@ -243,7 +249,7 @@ impl Workbench {
                         // As `open_window_or_log`; the window closes, so the last one quits the app on Linux and Windows.
                         eprintln!("[windows] loading a window: {error:#}");
                         for marker in markers {
-                            super::command_line::refuse_wait(&marker);
+                            super::command_line::refuse_wait(marker);
                         }
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                         return;

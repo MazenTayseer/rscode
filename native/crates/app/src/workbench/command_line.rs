@@ -38,7 +38,7 @@ impl FilesToOpen {
     /// Ends the `--wait` of files no workbench took.
     pub fn refuse_wait(&mut self) {
         if let Some(marker) = self.wait_marker.take() {
-            refuse_wait(&marker);
+            refuse_wait(marker);
         }
     }
 
@@ -51,9 +51,40 @@ impl FilesToOpen {
 
 /// Port decision: tells the waiting CLI that nothing opened, where a deleted marker says that the wait completed. The CLI
 /// deletes its marker itself (cli.rs `wait_until_deleted`). Only an empty regular file, as the CLI makes it, is written.
-pub(crate) fn refuse_wait(marker: &Path) {
-    if std::fs::symlink_metadata(marker).is_ok_and(|marker| marker.is_file() && marker.len() == 0) {
-        let _ = std::fs::OpenOptions::new().write(true).open(marker).and_then(|mut marker| marker.write_all(b"refused"));
+pub(crate) fn write_refusal(marker: &Path) {
+    let is_marker = |metadata: std::fs::Metadata| metadata.is_file() && metadata.len() == 0;
+    // Before the open, which waits on a named pipe.
+    if !std::fs::symlink_metadata(marker).is_ok_and(is_marker) {
+        return;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    // A link that took the marker's place meanwhile is not followed.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    // FILE_FLAG_OPEN_REPARSE_POINT.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+    let Ok(mut file) = options.open(marker) else { return };
+    if file.metadata().is_ok_and(is_marker) {
+        let _ = file.write_all(b"refused");
+    }
+}
+
+static REFUSALS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
+
+/// `write_refusal` off the main thread: the marker may be on a slow share.
+pub(crate) fn refuse_wait(marker: PathBuf) {
+    let mut refusals = REFUSALS.lock().unwrap();
+    refusals.retain(|refusal| !refusal.is_finished());
+    refusals.extend(std::thread::Builder::new().name("refuse-wait".into()).spawn(move || write_refusal(&marker)));
+}
+
+/// Before the process exits: until each `refuse_wait` is written, 5 s at most.
+pub(crate) fn wait_for_refusals() {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while REFUSALS.lock().unwrap().iter().any(|refusal| !refusal.is_finished()) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

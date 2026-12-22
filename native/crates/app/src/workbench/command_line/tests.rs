@@ -82,7 +82,7 @@ fn refusing_a_wait_changes_only_an_empty_marker_file() {
     }
     std::os::unix::fs::symlink(&target, &link).unwrap();
     for path in [&marker, &document, &link, &missing] {
-        super::refuse_wait(path);
+        super::write_refusal(path);
     }
     assert_eq!([&marker, &document, &target].map(|path| std::fs::read_to_string(path).unwrap_or_default()), ["refused", "text", ""]);
     assert!(link.is_symlink() && !missing.exists());

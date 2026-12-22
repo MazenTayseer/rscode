@@ -435,6 +435,10 @@ impl Workbench {
     /// DuplicateWorkspaceInNewWindowAction: an untitled workspace with this window's folders and its workspace
     /// settings (`copyWorkspaceSettings`) opens in a new window.
     fn duplicate_workspace(&mut self, cx: &mut Context<Self>) {
+        // `open_requested_window` would leave the workspace on disk without a window.
+        if cx.has_global::<super::lifecycle::AppQuitting>() {
+            return;
+        }
         let folders: Vec<FolderToAdd> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.clone(), Some(folder.name.clone()))).collect()).unwrap_or_default();
         let user_data = cx.global::<crate::AppState>().user_data.clone();
         let file = match create_untitled_workspace(&user_data, &folders) {

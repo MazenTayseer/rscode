@@ -147,9 +147,12 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
                 if sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli, taken }).is_err() {
                     return;
                 }
-                // The app quit first: without an answer the second instance starts on its own.
-                let Ok(taken) = futures::executor::block_on(answer) else { continue };
-                let _ = writeln!(&stream, "{}", if taken { "ok" } else { REFUSED });
+                // On a thread of its own, so the next launch is read meanwhile: a Windows client gives up on a busy pipe.
+                std::thread::spawn(move || {
+                    // The app quit first: without an answer the second instance starts on its own.
+                    let Ok(taken) = futures::executor::block_on(answer) else { return };
+                    let _ = writeln!(&stream, "{}", if taken { "ok" } else { REFUSED });
+                });
             }
         })
         .expect("spawn the launch thread");
@@ -266,6 +269,38 @@ mod tests {
         let Some(Launch::Status(reply)) = futures::executor::block_on(launches.next()) else { panic!("a status request") };
         reply.send(crate::diagnostics::MainDiagnostics { main_pid: 7, ..Default::default() }).unwrap();
         assert_eq!(request.join().unwrap().map(|info| info.main_pid), Some(7));
+        #[cfg(unix)]
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_launch_is_read_while_another_waits_for_its_answer() {
+        let dir = std::env::temp_dir().join(format!("rscode-launches-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = socket_path(&dir);
+        let mut launches = listen(&socket).unwrap();
+        let mut waiting = Vec::new();
+        for name in ["first", "second"] {
+            let socket = socket.clone();
+            let instance = std::thread::spawn(move || send_to_running_instance(&socket, &[name.to_owned()], Path::new("/tmp")));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let taken = loop {
+                match launches.try_recv() {
+                    Ok(Launch::Open { args, taken, .. }) => {
+                        assert_eq!(args, [name]);
+                        break taken;
+                    }
+                    _ => assert!(std::time::Instant::now() < deadline, "the {name} launch is not read"),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            waiting.push((instance, taken));
+        }
+        for ((instance, taken), answer) in waiting.into_iter().rev().zip([true, false]) {
+            taken.send(answer).unwrap();
+            assert_eq!(instance.join().unwrap(), Some(answer));
+        }
         #[cfg(unix)]
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

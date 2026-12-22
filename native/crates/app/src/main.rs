@@ -251,7 +251,7 @@ fn main() -> anyhow::Result<()> {
         Some(false) => {
             // This launch's own marker: the running instance does not touch the marker of a command line it refuses.
             if let Some(marker) = argv::parse_and_validate(&args[1..]).ok().and_then(|(parsed, _)| workbench::command_line::wait_marker(&parsed)) {
-                workbench::command_line::refuse_wait(&marker);
+                workbench::command_line::write_refusal(&marker);
             }
             anyhow::bail!("the running instance is loading a window or quitting and opened nothing");
         }
@@ -382,6 +382,7 @@ fn main() -> anyhow::Result<()> {
         }
         if opens_startup && let Err(error) = open_window(startup, cx) {
             eprintln!("{error:#}");
+            workbench::command_line::wait_for_refusals();
             std::process::exit(1);
         }
         // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
@@ -409,6 +410,7 @@ fn main() -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&socket);
     }
     exthost::wait_for_exits();
+    workbench::command_line::wait_for_refusals();
     Ok(())
 }
 
@@ -521,7 +523,15 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
-    let (prepared, ui) = prepare_window(request, cx)?;
+    // No workbench holds the files until the window is open.
+    let marker = request.files.wait_marker.clone();
+    let refuse = |error: anyhow::Error| {
+        if let Some(marker) = marker.clone() {
+            workbench::command_line::refuse_wait(marker);
+        }
+        error
+    };
+    let (prepared, ui) = prepare_window(request, cx).map_err(refuse)?;
     let (mut options, minimized, simple_full_screen) = window_options(&prepared, ui, cx);
     // windowImpl.ts `setFullScreen`: restore the window first so GPUI does not open a native full-screen Space.
     let enters_simple_full_screen = match options.window_bounds {
@@ -539,7 +549,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         // loads another workbench (`load_in_window`) keeps it.
         workbench::title_bar_style::refresh_on_decorations_change(window);
         cx.new(|cx| build_workbench(prepared, window, cx))
-    })?;
+    }).map_err(refuse)?;
     if minimized {
         window.update(cx, |_, window, _| window.minimize_window())?;
     }

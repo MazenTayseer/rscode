@@ -207,7 +207,7 @@ fn spawn_app(argv: &[String], shows_output: bool) -> std::io::Result<std::proces
 }
 
 /// cli.ts `--wait`: true once the marker is deleted (pfs.ts `whenDeleted`, checked each second), false when the launch
-/// failed or was refused (command_line.rs `refuse_wait`).
+/// failed or was refused (command_line.rs `write_refusal`).
 fn wait_until_deleted(marker: Option<&Path>, child: &mut std::process::Child) -> bool {
     let Some(marker) = marker else { return true };
     loop {
@@ -501,7 +501,7 @@ mod tests {
         assert!(!wait("false"), "the launch failed");
         assert!(!marker.exists(), "the CLI deletes its marker");
         std::fs::write(&marker, "").unwrap();
-        crate::workbench::command_line::refuse_wait(&marker);
+        crate::workbench::command_line::write_refusal(&marker);
         assert!(!wait("true"), "the launch was refused");
         assert!(!marker.exists(), "the CLI deletes its marker");
     }

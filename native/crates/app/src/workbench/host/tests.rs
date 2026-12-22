@@ -476,6 +476,7 @@ fn a_folder_opened_in_a_full_screen_window_keeps_it_in_full_screen(cx: &mut Test
 
 /// Whether the `--wait` of `marker` was refused.
 fn refused(marker: &Path) -> bool {
+    crate::workbench::command_line::wait_for_refusals();
     std::fs::read_to_string(marker).is_ok_and(|text| text == "refused")
 }
 
@@ -529,7 +530,8 @@ fn a_loaded_folder_keeps_the_wait_marker(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let loaded = window.downcast::<Workbench>().unwrap();
     assert_eq!(cx.update(|cx| loaded.read(cx).unwrap().wait_markers.clone()), [marker.clone()]);
-    assert!(marker.exists());
+    assert!(!refused(&marker));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -582,10 +584,27 @@ fn no_window_opens_while_the_app_quits(cx: &mut TestAppContext) {
         }
     }
     assert_eq!(opened, [""; 0]);
+    assert!(!data.join("Workspaces").exists(), "no workspace is made for a window that does not open");
     std::fs::remove_dir_all(data).unwrap();
     drain.reply.unwrap().send(Ok(serde_json::Value::Null)).unwrap();
     cx.run_until_parked();
     assert!(cx.did_quit());
+}
+
+#[gpui::test]
+fn a_window_that_fails_to_open_refuses_its_wait(cx: &mut TestAppContext) {
+    let data = crate::workbench::user_data_profile::tests::profiles_service("window-fails-to-open", cx);
+    std::fs::create_dir_all(&data).unwrap();
+    let marker = data.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    cx.update(|cx| cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: data.clone(), app_root: data.clone(), builtins: Vec::new(), user_extensions_folder: data.join("extensions"), shared_storage }));
+    let development = Some(ExtensionDevelopment { extension_path: data.join("missing").to_string_lossy().into_owned().into(), tests_path: None });
+    let files = crate::workbench::command_line::FilesToOpen { wait_marker: Some(marker.clone()), ..Default::default() };
+    cx.update(|cx| crate::open_window_or_log(crate::WindowRequest { files, development, ..Default::default() }, cx));
+    assert!(cx.windows().is_empty());
+    assert!(refused(&marker));
+    std::fs::remove_dir_all(data).unwrap();
 }
 
 /// Two workbenches on one folder would share its backups.
@@ -607,9 +626,9 @@ fn a_command_line_for_the_loading_folder_waits_for_its_window(cx: &mut TestAppCo
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// windowsMainService.ts `handleWaitMarkerFile`: a request the window refuses still waits for it to close or load.
+/// Its files never open, so neither the window's close nor its next load completes the wait.
 #[gpui::test]
-fn a_wait_refused_while_another_load_asks_ends_with_that_load(cx: &mut TestAppContext) {
+fn a_wait_whose_load_is_vetoed_is_refused(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("rscode-refused-wait-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("project")).unwrap();
@@ -628,7 +647,7 @@ fn a_wait_refused_while_another_load_asks_ends_with_that_load(cx: &mut TestAppCo
     let loaded = window.downcast::<Workbench>().unwrap();
     assert_eq!(cx.update(|cx| loaded.read(cx).unwrap().wait_markers.clone()), [markers[0].clone()]);
     assert!(markers[0].exists(), "the request that loaded still waits");
-    assert!(!markers[1].exists(), "the refused one does not wait forever");
+    assert!(refused(&markers[1]), "the vetoed one is refused");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
