@@ -2,10 +2,11 @@ use std::path::{Path, PathBuf};
 
 use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
+use serde_json::json;
 
 use super::CommandLine;
 use crate::argv;
-use crate::host_sync::HostSync;
+use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
@@ -263,7 +264,7 @@ fn a_wait_ends_as_complete_once_one_of_its_files_opened() {
         let marker = std::env::temp_dir().join(format!("rscode-wait-one-of-two-{opened}-{}", std::process::id()));
         std::fs::write(&marker, "").unwrap();
         let wait = super::Wait { marker: Some(marker.clone()), launch: None };
-        let opening = super::OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(false) };
+        let opening = super::OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(false), closed: Default::default() };
         let (_still_opening, pending) = futures::channel::oneshot::channel();
         let other = if opened { Ok(serde_json::Value::Null) } else { Err(serde_json::Value::Null) };
         assert!(opening.settle(vec![super::Outcome::Pending(pending), super::Outcome::Ready(other)]).now_or_never().is_none());
@@ -300,23 +301,11 @@ fn a_wait_whose_notebook_fails_to_open_is_refused(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_wait_whose_notebook_opened_goes_on(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("wait-notebook", cx);
-    contribute_notebooks(&workbench, cx);
-    let (marker, notebook) = (dir.join("marker"), dir.join("a.ipynb"));
-    std::fs::write(&marker, "").unwrap();
-    std::fs::write(&notebook, "{}").unwrap();
-    let data = serde_json::json!({ "cells": [], "metadata": {} });
-    let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.ipynb"], &dir).files;
-    workbench.update_in(cx, |workbench, window, cx| {
-        // As once its serializer answered; one that is not held is released at once.
-        let uri = crate::editor::uri_value("file", &notebook);
-        workbench.host.notebooks.held.push(crate::notebook::uri_string(&uri));
-        workbench.add_notebook(uri, "jupyter-notebook", &data, false, cx);
-        workbench.open_command_line_files(files, None, window, cx);
-    });
-    cx.run_until_parked();
-    super::wait_for_refusals();
-    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
+    std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+    let (marker, _) = wait_on_notebook("a.ipynb", &dir, &workbench, cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.wait_files.len(), workbench.opening_waits.len())), (1, 0));
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    assert!(!marker.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -401,6 +390,217 @@ fn the_wait_marker_is_deleted_when_one_of_two_editors_of_its_file_closes(cx: &mu
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().len()), 2);
     run(&workbench, cx, "workbench.action.closeActiveEditor");
     assert!(!marker.exists());
+}
+
+/// Opens `file` as a notebook with `--wait`; the marker, and the key of the notebook's model.
+fn wait_on_notebook(file: &str, dir: &Path, workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (PathBuf, String) {
+    contribute_notebooks(workbench, cx);
+    let marker = dir.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), file], dir).files;
+    let scheme = if dir.join(file).exists() { "file" } else { "untitled" };
+    let uri = crate::editor::uri_value(scheme, &dir.join(file));
+    let key = crate::notebook::uri_string(&uri);
+    workbench.update_in(cx, |workbench, window, cx| {
+        // As once its serializer answered; one that is not held is released at once.
+        workbench.host.notebooks.held.push(key.clone());
+        workbench.add_notebook(uri, "jupyter-notebook", &serde_json::json!({ "cells": [], "metadata": {} }), false, cx);
+        workbench.open_command_line_files(files, None, window, cx);
+        workbench.host.notebooks.held.clear();
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
+    (marker, key)
+}
+
+#[gpui::test]
+fn the_wait_marker_is_deleted_once_a_notebook_or_media_tab_closes(cx: &mut TestAppContext) {
+    for file in ["a.ipynb", "missing.ipynb", "a.png"] {
+        let (dir, workbench, cx) = workbench_in("wait-tab", cx);
+        std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+        std::fs::write(dir.join("a.png"), "").unwrap();
+        let marker = match file {
+            "a.png" => {
+                let marker = dir.join("marker");
+                std::fs::write(&marker, "").unwrap();
+                open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), file], &dir));
+                marker
+            }
+            _ => wait_on_notebook(file, &dir, &workbench, cx).0,
+        };
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active_tab().unwrap().document().scheme == "file"), false, "{file}: not a text editor");
+        run(&workbench, cx, "workbench.action.moveEditorToRightGroup");
+        assert!(marker.exists(), "{file}: a move is not a close");
+        run(&workbench, cx, "workbench.action.closeActiveEditor");
+        assert!(!marker.exists(), "{file}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn the_wait_marker_waits_for_the_dirty_notebook_to_be_saved(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-dirty-notebook", cx);
+    std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+    let (marker, key) = wait_on_notebook("a.ipynb", &dir, &workbench, cx);
+    // As when an auto save goes on after the tab closed.
+    let set_dirty = |dirty: bool, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.host.notebooks.model_mut(&key).unwrap().dirty = dirty;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    set_dirty(true, cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.editors.close(0);
+        workbench.editors_changed(cx);
+    });
+    cx.run_until_parked();
+    assert!(marker.exists(), "the notebook is still dirty");
+    set_dirty(false, cx);
+    assert!(!marker.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Opens a.bin with `--wait` in the custom editor `register` provides; the marker, and the host's messages, unanswered.
+fn wait_on_custom_editor(register: &str, startup: bool, dir: &Path, workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (PathBuf, std::sync::mpsc::Receiver<HostMessage>) {
+    let extension = dir.join("extension");
+    std::fs::create_dir_all(&extension).unwrap();
+    let editors = json!([{ "viewType": "test.edit", "displayName": "Test", "selector": [{ "filenamePattern": "*.bin" }] }]);
+    std::fs::write(extension.join("package.json"), json!({ "name": "edit", "publisher": "test", "version": "1.0.0", "engines": { "vscode": "*" }, "contributes": { "customEditors": editors } }).to_string()).unwrap();
+    std::fs::write(dir.join("a.bin"), "a").unwrap();
+    let marker = dir.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.bin"], dir).files;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.host = HostSync::new(sender);
+        workbench.extensions.push(scan_extension(&extension, false).unwrap());
+        let provider = [json!({ "id": "test.edit", "location": { "scheme": "file", "path": "/ext" } }), json!("test.edit"), json!({}), json!({}), json!(false), json!(false)];
+        drop(workbench.handle_custom_editors_request(register, &provider, window, cx));
+        let cache = ["*.bin".to_owned()];
+        workbench.open_command_line_files(files, startup.then_some((&cache[..], true)), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.editors.editors.len(), workbench.opening_waits.len())), (1, 1), "its tab shows while it resolves");
+    (marker, receiver)
+}
+
+/// Answers the calls that create a custom document and resolve its editor.
+fn resolve_custom_editor(host: &std::sync::mpsc::Receiver<HostMessage>, cx: &mut VisualTestContext) {
+    let mut resolved = false;
+    while let Ok(message) = host.try_recv() {
+        if matches!(message.method, "$createCustomDocument" | "$resolveCustomEditor") {
+            resolved |= message.method == "$resolveCustomEditor";
+            let _ = message.reply.unwrap().send(Ok(json!({ "editable": true })));
+            cx.run_until_parked();
+        }
+    }
+    assert!(resolved);
+}
+
+const PROVIDERS: [&str; 2] = ["$registerTextEditorProvider", "$registerCustomEditorProvider"];
+
+#[gpui::test]
+fn the_wait_marker_is_deleted_once_a_custom_editor_closes(cx: &mut TestAppContext) {
+    for register in PROVIDERS {
+        let (dir, workbench, cx) = workbench_in("wait-custom", cx);
+        let (marker, host) = wait_on_custom_editor(register, false, &dir, &workbench, cx);
+        resolve_custom_editor(&host, cx);
+        assert!(marker.exists(), "{register}: its editor is open");
+        run(&workbench, cx, "workbench.action.closeActiveEditor");
+        assert!(!marker.exists(), "{register}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_custom_editor_closed_while_it_resolves_ends_its_wait(cx: &mut TestAppContext) {
+    for (register, startup) in PROVIDERS.into_iter().flat_map(|register| [(register, false), (register, true)]) {
+        let (dir, workbench, cx) = workbench_in("wait-custom-closed", cx);
+        let (marker, host) = wait_on_custom_editor(register, startup, &dir, &workbench, cx);
+        run(&workbench, cx, "workbench.action.closeActiveEditor");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()));
+        assert!(!marker.exists(), "{register}, startup {startup}: the host has not answered");
+        resolve_custom_editor(&host, cx);
+        assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty() && workbench.wait_files.is_empty()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_custom_editor_opened_again_while_another_resolves_keeps_the_wait(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-custom-again", cx);
+    let (first_marker, host) = wait_on_custom_editor("$registerCustomEditorProvider", false, &dir, &workbench, cx);
+    std::fs::write(dir.join("b.bin"), "b").unwrap();
+    let marker = dir.join("second-marker");
+    std::fs::write(&marker, "").unwrap();
+    let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "b.bin", "a.bin"], &dir).files;
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_command_line_files(files, None, window, cx));
+    cx.run_until_parked();
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    assert!(!first_marker.exists());
+    assert!(marker.exists(), "b.bin still resolves");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.bin"), true, window, cx));
+    resolve_custom_editor(&host, cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("b.bin"), true, window, cx));
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    assert!(marker.exists(), "a.bin is open again");
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    assert!(!marker.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_window_that_ends_right_after_an_open_custom_editor_showed_completes_the_wait(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-custom-open", cx);
+    let (_, host) = wait_on_custom_editor("$registerCustomEditorProvider", false, &dir, &workbench, cx);
+    resolve_custom_editor(&host, cx);
+    let marker = dir.join("second-marker");
+    std::fs::write(&marker, "").unwrap();
+    let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.bin"], &dir).files;
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_command_line_files(files, None, window, cx);
+        workbench.delete_wait_markers();
+    });
+    cx.run_until_parked();
+    super::wait_for_refusals();
+    assert!(!marker.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editor.ts `whenEditorClosed`, `EditorCloseContext.REPLACE`: another editor of the file takes the tab's place.
+#[gpui::test]
+fn reopening_a_waited_file_with_another_editor_is_not_a_close(cx: &mut TestAppContext) {
+    for (file, first) in [("a.ipynb", "jupyter-notebook"), ("a.png", "imagePreview.previewEditor")] {
+        let (dir, workbench, cx) = workbench_in("wait-reopen", cx);
+        std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+        std::fs::write(dir.join("a.png"), "").unwrap();
+        let marker = dir.join("marker");
+        if first == "jupyter-notebook" {
+            wait_on_notebook(file, &dir, &workbench, cx);
+        } else {
+            std::fs::write(&marker, "").unwrap();
+            open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), file], &dir));
+        }
+        run(&workbench, cx, "workbench.action.reopenTextEditor");
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active_tab().unwrap().document().scheme.clone()), "file");
+        assert!(marker.exists(), "{file}: its text editor is open");
+        run(&workbench, cx, "workbench.action.closeActiveEditor");
+        assert!(!marker.exists(), "{file}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn saving_a_waited_new_notebook_to_its_path_is_not_a_close(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-save-notebook", cx);
+    let (marker, key) = wait_on_notebook("missing.ipynb", &dir, &workbench, cx);
+    let source = crate::editor::uri_value("untitled", &dir.join("missing.ipynb"));
+    workbench.update(cx, |workbench, cx| workbench.replace_notebook_editor(&key, &source, true, &dir.join("missing.ipynb"), "jupyter-notebook", cx));
+    cx.run_until_parked();
+    assert!(marker.exists(), "the saved notebook opens in its place");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editor.ts `whenEditorClosed`: a file still dirty when its editor closes keeps the marker until it is saved

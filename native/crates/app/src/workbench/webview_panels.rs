@@ -745,6 +745,7 @@ impl Workbench {
         let (open, closed): (Vec<WebviewPanel>, Vec<WebviewPanel>) =
             std::mem::take(&mut self.webview_panels.panels).into_iter().partition(|panel| panel.scheme == WEBVIEW_VIEW_SCHEME || editors.all_tabs().any(|editor| panel.shows(editor)));
         self.webview_panels.panels = open;
+        self.settle_closed_custom_editor_opens();
         self.release_hidden_webview_panels();
         let closed: Vec<WebviewPanel> = closed.into_iter().filter(|panel| panel.is_extensions()).collect();
         for panel in &closed {

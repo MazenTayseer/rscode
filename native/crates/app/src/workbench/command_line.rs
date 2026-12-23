@@ -304,6 +304,8 @@ pub(crate) fn sanitized(path: &Path) -> PathBuf {
 pub(crate) struct OpeningWait {
     wait: std::cell::Cell<Option<Wait>>,
     opened: std::cell::Cell<bool>,
+    /// Paths whose editor closed before the open settled, as a custom editor shows its tab while it resolves.
+    closed: std::cell::RefCell<Vec<PathBuf>>,
 }
 
 impl OpeningWait {
@@ -336,6 +338,11 @@ pub(crate) struct WaitFiles {
     wait: Wait,
     paths: Vec<PathBuf>,
     open: Vec<PathBuf>,
+}
+
+/// The path a `--wait` knows `resource` by: a file, or an untitled editor of a file that does not exist yet.
+fn waited_path(resource: &Value) -> Option<PathBuf> {
+    matches!(resource["scheme"].as_str(), Some("file" | "untitled")).then(|| PathBuf::from(crate::uri::json_fs_path(resource)))
 }
 
 impl Workbench {
@@ -374,16 +381,26 @@ impl Workbench {
             return;
         }
         let paths = files.paths_to_wait_for();
-        // Before the task runs: the window may close first.
+        // Before the task runs: the window may close first. An open custom editor has answered by now.
+        for outcome in &mut outcomes {
+            if let Outcome::Pending(receiver) = outcome
+                && let Ok(Some(result)) = receiver.try_recv()
+            {
+                *outcome = Outcome::Ready(result);
+            }
+        }
         let opened = outcomes.iter().any(|outcome| matches!(outcome, Outcome::Ready(Ok(_))));
-        let opening = Rc::new(OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(opened) });
+        let opening = Rc::new(OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(opened), closed: Default::default() });
         self.opening_waits.push(opening.clone());
         cx.spawn_in(window, async move |workbench, cx| {
             opening.settle(outcomes).await;
             let _ = workbench.update(cx, |workbench, _| {
                 workbench.opening_waits.retain(|other| !Rc::ptr_eq(other, &opening));
                 if opening.opened.get() && let Some(wait) = opening.wait.take() {
-                    workbench.wait_files.push(WaitFiles { wait, open: paths.clone(), paths });
+                    let closed = opening.closed.take();
+                    let is_open = |path: &&PathBuf| !closed.contains(path) || workbench.wait_shown.iter().any(|(_, shown)| shown == *path);
+                    let open = paths.iter().filter(is_open).cloned().collect();
+                    workbench.wait_files.push(WaitFiles { wait, open, paths });
                     workbench.release_closed_wait_files();
                 }
             });
@@ -408,6 +425,8 @@ impl Workbench {
                     shown.push((group, merge.result.path.clone()));
                 } else if editor.document().scheme == "file" || editor.text_model().associated_file {
                     shown.push((group, editor.document().path.clone()));
+                } else if let Some(path) = self.tab_resource(editor).and_then(waited_path) {
+                    shown.push((group, path));
                 }
             }
         }
@@ -418,7 +437,26 @@ impl Workbench {
         for wait in &mut self.wait_files {
             wait.open.retain(|path| !closed.contains(&path));
         }
+        for opening in &self.opening_waits {
+            opening.closed.borrow_mut().extend(closed.iter().map(|path| (*path).clone()));
+        }
         self.delete_saved_wait_markers();
+    }
+
+    /// `EditorCloseContext.REPLACE`: the editor of `resource` that closes next is replaced by another one of it, which may
+    /// open later.
+    pub(super) fn keep_wait_on_replace(&mut self, resource: &Value) {
+        let path = waited_path(resource);
+        self.wait_shown.retain(|(_, shown)| Some(shown) != path.as_ref());
+    }
+
+    /// The resource of a notebook, custom editor or media preview tab.
+    fn tab_resource(&self, tab: &crate::editor::OpenEditor) -> Option<&Value> {
+        let document = tab.document();
+        if document.scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
+            return self.host.notebooks.model(&document.path.to_string_lossy()).map(|model| &model.uri);
+        }
+        self.webview_panel(&document.path).filter(|panel| panel.shows(tab))?.custom.as_ref().map(|custom| &custom.resource)
     }
 
     /// `whenEditorClosed`: a wait whose editors closed deletes its marker once none of its files is dirty (a pending
@@ -427,7 +465,9 @@ impl Workbench {
         if self.wait_files.is_empty() {
             return;
         }
-        let dirty = |path: &PathBuf| self.editors.model("file", path).is_some_and(|editor| editor.is_dirty());
+        // A custom document is no dirty `file`: its working copy has a `vscode-custom-editor` resource.
+        let notebook_dirty = |path: &PathBuf| self.host.notebooks.models.iter().any(|model| model.dirty && model.uri["scheme"] == "file" && waited_path(&model.uri).as_ref() == Some(path));
+        let dirty = |path: &PathBuf| self.editors.model("file", path).is_some_and(|editor| editor.is_dirty()) || notebook_dirty(path);
         let (done, waiting): (Vec<WaitFiles>, _) = std::mem::take(&mut self.wait_files).into_iter().partition(|wait| wait.open.is_empty() && !wait.paths.iter().any(dirty));
         self.wait_files = waiting;
         for wait in done {

@@ -583,6 +583,7 @@ impl Workbench {
         };
         let replaced_at = self.editors.active_index().filter(|&index| diff.is_some() || replaced(&self.editors.editors[index]));
         if let Some(index) = replaced_at {
+            self.keep_wait_on_replace(resource);
             self.editors.close(index);
             // The replacement opens in this group, so closing its only editor does not close it (`closeEmptyGroups`).
             self.editors.closed_last_editor = false;
@@ -899,6 +900,16 @@ impl Workbench {
             }
         }
         self.resolve_custom_editors(cx);
+    }
+
+    /// webviewWorkbenchService.ts `LazilyResolvedWebviewEditorInput.dispose`: an editor that closes while it resolves ends
+    /// its opens without an error, whether or not the host answers.
+    pub(super) fn settle_closed_custom_editor_opens(&mut self) {
+        let panels = &self.webview_panels.panels;
+        let closed = self.webview_panels.custom_editors.opening.extract_if(|handle, _| !panels.iter().any(|panel| &panel.handle == handle));
+        for (reply, _) in closed.flat_map(|(_, opens)| opens) {
+            let _ = reply.send(Ok(Value::Null));
+        }
     }
 
     /// editorGroupView.ts `replaceEditors` opens the replacement in the source group before closing the original.

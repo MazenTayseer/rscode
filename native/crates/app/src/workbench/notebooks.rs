@@ -516,16 +516,17 @@ impl Workbench {
 
     /// After a save as: the source notebook's editor closes (an untitled source is clean and let go) and the target
     /// opens as a notebook in its place.
-    fn replace_notebook_editor(&mut self, key: &str, source: &Value, untitled: bool, target: &std::path::Path, view_type: &str, cx: &mut Context<Self>) {
+    pub(super) fn replace_notebook_editor(&mut self, key: &str, source: &Value, untitled: bool, target: &std::path::Path, view_type: &str, cx: &mut Context<Self>) {
         if untitled && let Some(model) = self.host.notebooks.model_mut(key) {
             model.dirty = false;
             self.host.send("ExtHostNotebookDocuments", "$acceptDirtyStateChanged", vec![source.clone(), json!(false)]);
         }
         self.host.notebooks.held.retain(|held| held != key);
+        let target_uri = exthost::scan::file_uri(target);
+        self.keep_wait_on_replace(&target_uri);
         if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is(NOTEBOOK_EDITOR_SCHEME, Path::new(key))) {
             self.editors.close(index);
         }
-        let target_uri = exthost::scan::file_uri(target);
         let view_type = view_type.to_owned();
         self.in_window(cx, move |workbench, window, cx| drop(workbench.open_with_resolver(&target_uri, Some(&view_type), json!({ "pinned": true }), window, cx)));
         self.editors_changed(cx);
