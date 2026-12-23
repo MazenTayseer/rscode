@@ -119,10 +119,12 @@ fn wait_for_refusals_with(mut unfinished: impl FnMut()) {
 
 /// `--wait` of a command line: its marker file (none on a UNC host that is not allowed) and, from a second instance, the
 /// connection that is told how the wait ended.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Wait {
     pub marker: Option<PathBuf>,
     pub launch: Option<Answer>,
+    /// Of the command line this process was started with.
+    pub own: bool,
 }
 
 impl Wait {
@@ -135,7 +137,7 @@ impl Wait {
         let marker = Self::marker_path(args)?;
         // Changing or deleting the marker would reach its host.
         let allowed = files::unc::check_unc_access(&marker).inspect_err(|error| eprintln!("[windows] Invalid path provided: {}, {error}", marker.display())).is_ok();
-        Some(Wait { marker: allowed.then_some(marker), launch: None })
+        Some(Wait { marker: allowed.then_some(marker), ..Wait::default() })
     }
 
     pub fn complete(self) {
@@ -149,7 +151,7 @@ impl Wait {
 
     /// No workbench took the files. A second instance marks its marker itself.
     pub fn refuse(self) {
-        if self.launch.is_none() {
+        if self.own {
             OWN_WAIT_REFUSED.store(true, Ordering::SeqCst);
         }
         match (self.launch, self.marker) {

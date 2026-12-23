@@ -604,7 +604,7 @@ fn a_window_that_fails_to_open_refuses_its_wait(cx: &mut TestAppContext) {
     let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
     cx.update(|cx| cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: data.clone(), app_root: data.clone(), builtins: Vec::new(), user_extensions_folder: data.join("extensions"), shared_storage }));
     let development = Some(ExtensionDevelopment { extension_path: data.join("missing").to_string_lossy().into_owned().into(), tests_path: None });
-    let files = crate::workbench::command_line::FilesToOpen { wait: Some(super::Wait { marker: Some(marker.clone()), launch: None }), ..Default::default() };
+    let files = crate::workbench::command_line::FilesToOpen { wait: Some(super::Wait { marker: Some(marker.clone()), ..Default::default() }), ..Default::default() };
     cx.update(|cx| crate::open_window_or_log(crate::WindowRequest { files, development, ..Default::default() }, cx));
     assert!(cx.windows().is_empty());
     assert!(refused(&marker));

@@ -208,13 +208,18 @@ fn spawn_app(argv: &[String], shows_output: bool) -> std::io::Result<std::proces
 
 /// cli.ts `--wait`: true once the marker is deleted (pfs.ts `whenDeleted`, checked each second) or, with
 /// `ends_with_child`, the launched process ended (not on macOS, where it is `open`), false when the launch failed or was
-/// refused (command_line.rs `write_refusal`). A marker on a UNC host is not deleted here: the app may not allow the host.
+/// refused (command_line.rs `write_refusal`). Port decision: `whenDeleted` takes any error for a deleted marker; here one
+/// that cannot be read leaves the answer to the launched process, and is a refusal where that is `open`. A marker on a UNC host is not deleted here: the app may not allow the host.
 fn wait_until_deleted(marker: Option<&Path>, child: &mut std::process::Child, ends_with_child: bool) -> bool {
     let Some(marker) = marker else { return true };
     loop {
         let status = child.try_wait().ok().flatten();
-        let Ok(metadata) = marker.metadata() else { return true };
-        let refused = metadata.len() > 0 || status.is_some_and(|status| !status.success());
+        let marked = match marker.metadata() {
+            Ok(metadata) => metadata.len() > 0,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => !ends_with_child,
+        };
+        let refused = marked || status.is_some_and(|status| !status.success());
         if refused || (ends_with_child && status.is_some()) {
             if files::unc::unc_access_error(&marker.to_string_lossy(), &[]).is_none() {
                 let _ = std::fs::remove_file(marker);
@@ -521,22 +526,39 @@ mod tests {
         std::fs::remove_file(&marker).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_marker_that_cannot_be_read_is_not_a_deleted_one() {
+        let file = std::env::temp_dir().join(format!("rscode-cli-wait-unreadable-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let marker = file.join("marker");
+        assert_ne!(marker.metadata().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let wait = |program: &str, ends_with_child| super::wait_until_deleted(Some(&marker), &mut std::process::Command::new(program).spawn().unwrap(), ends_with_child);
+        let (failed, unknown, ended) = (wait("false", true), wait("true", false), wait("true", true));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!failed, "the launch failed");
+        assert!(!unknown, "`open` does not tell how the app ended");
+        assert!(ended, "the launched process ended");
+    }
+
     /// The app is this test again, in a process of its own.
     #[test]
     fn a_wait_refused_without_a_marker_or_a_connection_is_not_a_completed_one() {
-        const APP: &str = "RSCODE_TEST_REFUSES_ITS_WAIT";
-        if std::env::var_os(APP).is_some() {
-            crate::workbench::command_line::Wait { marker: None, launch: None }.refuse();
+        const APP: &str = "RSCODE_TEST_REFUSES_A_WAIT";
+        if let Some(own) = std::env::var_os(APP) {
+            crate::workbench::command_line::Wait { own: own == "its own", ..Default::default() }.refuse();
             std::process::exit(crate::workbench::command_line::finish_refusals().is_err().into());
         }
         let marker = std::env::temp_dir().join(format!("rscode-cli-wait-unreported-{}", std::process::id()));
-        std::fs::write(&marker, "").unwrap();
         let name = std::thread::current().name().unwrap().to_owned();
-        let mut app = std::process::Command::new(std::env::current_exe().unwrap());
-        let mut app = app.args(["--exact", &name]).env(APP, "1").stdout(std::process::Stdio::null()).spawn().unwrap();
-        assert!(!super::wait_until_deleted(Some(&marker), &mut app, true));
-        assert_eq!(app.wait().unwrap().code(), Some(1));
-        assert!(!marker.exists(), "the CLI deletes its marker");
+        for (refused, code) in [("its own", 1), ("one of a debug launch", 0)] {
+            std::fs::write(&marker, "").unwrap();
+            let mut app = std::process::Command::new(std::env::current_exe().unwrap());
+            let mut app = app.args(["--exact", &name]).env(APP, refused).stdout(std::process::Stdio::null()).spawn().unwrap();
+            assert_eq!(super::wait_until_deleted(Some(&marker), &mut app, true), code == 0, "{refused}");
+            assert_eq!(app.wait().unwrap().code(), Some(code), "{refused}");
+            assert!(!marker.exists(), "the CLI deletes its marker");
+        }
     }
 
     #[test]

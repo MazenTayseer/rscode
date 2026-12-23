@@ -263,7 +263,7 @@ fn a_wait_ends_as_complete_once_one_of_its_files_opened() {
     for (opened, left) in [(true, None), (false, Some("refused".to_owned()))] {
         let marker = std::env::temp_dir().join(format!("rscode-wait-one-of-two-{opened}-{}", std::process::id()));
         std::fs::write(&marker, "").unwrap();
-        let wait = super::Wait { marker: Some(marker.clone()), launch: None };
+        let wait = super::Wait { marker: Some(marker.clone()), ..Default::default() };
         let opening = super::OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(false), closed: Default::default() };
         let (_still_opening, pending) = futures::channel::oneshot::channel();
         let other = if opened { Ok(serde_json::Value::Null) } else { Err(serde_json::Value::Null) };

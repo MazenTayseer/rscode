@@ -141,7 +141,7 @@ fn native_quit_completes_the_waits(cx: &mut TestAppContext) {
     std::fs::write(&marker, "").unwrap();
     let (answer, mut instance) = crate::launch::Answer::pair();
     instance.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-    workbench.update(window, |workbench, _| workbench.waits.push(crate::workbench::command_line::Wait { marker: Some(marker.clone()), launch: Some(answer) }));
+    workbench.update(window, |workbench, _| workbench.waits.push(crate::workbench::command_line::Wait { marker: Some(marker.clone()), launch: Some(answer), own: false }));
     let kept_by_the_observer = std::rc::Rc::new(std::cell::Cell::new(false));
     window.update(|_, cx| {
         watch_macos_quit(cx);

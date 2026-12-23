@@ -308,6 +308,9 @@ fn main() -> anyhow::Result<()> {
     let mut command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
     // The first start has no window to remove from: windowsMainService.ts opens the folders instead.
     command_line.without_window();
+    if let Some(wait) = &mut command_line.files.wait {
+        wait.own = true;
+    }
     let workspace = command_line.workspaces.into_iter().next().map(Workspace::open).or_else(|| command_line.folder_uris.into_iter().next().map(Workspace::folder_uri));
     let files = command_line.files;
     let development = ExtensionDevelopment::from_args(&args)?;
