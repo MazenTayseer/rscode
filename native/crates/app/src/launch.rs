@@ -24,7 +24,8 @@ pub enum Launch {
 }
 
 /// The connection to a second instance, which a `--wait` keeps open until its files closed: launchMainService.ts
-/// `startOpenWindow` resolves only then. The second instance takes the first answer, and a refusal after it.
+/// `startOpenWindow` resolves only then. The second instance takes the first answer and, with `--wait`, the one after
+/// `taken`; a connection that ends without that one tells it that this app crashed.
 #[derive(Clone)]
 pub(crate) struct Answer(Arc<Stream>);
 
@@ -35,6 +36,10 @@ impl Answer {
 
     pub fn refused(&self) {
         let _ = writeln!(&*self.0, "{REFUSED}");
+    }
+
+    pub fn completed(&self) {
+        let _ = writeln!(&*self.0, "{COMPLETED}");
     }
 
     #[cfg(test)]
@@ -95,8 +100,8 @@ fn windows_pipe_name(user_data: &Path, version: &str) -> PathBuf {
     PathBuf::from(format!(r"\\.\pipe\{scope}-{version}-main-sock"))
 }
 
-/// A second instance: whether the running one took the arguments or refused them, with the marker of a `--wait` once their
-/// files closed or it quit. None when no instance listens (a stale socket is removed then, as main.ts does on `ECONNREFUSED`) or it quit
+/// A second instance: whether the running one took the arguments or refused them; with the marker of a `--wait`, whether that
+/// wait completed (false when the running one crashed meanwhile). None when no instance listens (a stale socket is removed then, as main.ts does on `ECONNREFUSED`) or it quit
 /// before it answered.
 pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait_marker: Option<&Path>) -> Option<bool> {
     let Ok(mut stream) = Stream::connect(socket) else {
@@ -119,7 +124,8 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait
     if reader.read_line(&mut answer).ok()? == 0 {
         return None;
     }
-    if let Some(marker) = wait_marker.filter(|_| answer.trim_end() != REFUSED) {
+    let mut opened = answer.trim_end() != REFUSED;
+    if let Some(marker) = wait_marker.filter(|_| opened && answer.trim_end() != COMPLETED) {
         // `open` started this process as an app: no Dock icon while it waits.
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
@@ -128,6 +134,7 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait
         if answer.trim_end() == TAKEN {
             answer.clear();
             let _ = reader.read_line(&mut answer);
+            opened = answer.trim_end() == COMPLETED;
         } else {
             // A running app from before `TAKEN`, as after an update (the socket is shared by all of 1.15x), answers `ok` and
             // closes the connection at once. It deletes the marker once the files closed. A marker on a UNC host is not looked
@@ -136,9 +143,11 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait
             while (on_unc_host || marker.exists()) && listens(&Stream::connect(socket), app) {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
+            // Its Quit command deletes its markers, so one it left is from a crash or, on macOS, a quit from the Dock.
+            opened = on_unc_host || !marker.exists();
         }
     }
-    Some(answer.trim_end() != REFUSED)
+    Some(opened)
 }
 
 /// Whether the process `app` listens on the socket that `connection` was made to: another one there started after it
@@ -155,24 +164,30 @@ fn server_process_id(stream: &Stream) -> Option<u32> {
     #[cfg(windows)]
     return stream.server_process_id().ok();
     #[cfg(target_os = "macos")]
-    return socket_option::<libc::pid_t>(stream, libc::SOL_LOCAL, libc::LOCAL_PEERPID).map(|pid| pid as u32);
+    {
+        let mut pid: libc::pid_t = 0;
+        let mut length = size_of_val(&pid) as libc::socklen_t;
+        // SAFETY: the descriptor is open while `stream` lives; the call writes at most `length` bytes, the size of `pid`, an
+        // integer that any bytes are valid for.
+        let result = unsafe { libc::getsockopt(std::os::fd::AsRawFd::as_raw_fd(stream), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &mut length) };
+        (result == 0 && length as usize == size_of_val(&pid)).then_some(pid as u32)
+    }
     #[cfg(target_os = "linux")]
-    return socket_option::<libc::ucred>(stream, libc::SOL_SOCKET, libc::SO_PEERCRED).map(|peer| peer.pid as u32);
-}
-
-/// `T` is the plain C type the system fills for `option`.
-#[cfg(unix)]
-fn socket_option<T: Copy>(stream: &Stream, level: libc::c_int, option: libc::c_int) -> Option<T> {
-    let mut value = std::mem::MaybeUninit::<T>::zeroed();
-    let mut length = size_of::<T>() as libc::socklen_t;
-    // SAFETY: the descriptor is open while `stream` lives; the call writes at most `length` bytes, the size of `value`.
-    let result = unsafe { libc::getsockopt(std::os::fd::AsRawFd::as_raw_fd(stream), level, option, value.as_mut_ptr().cast(), &mut length) };
-    // SAFETY: the callers' types are plain integers, valid when zeroed, and the call filled the value.
-    (result == 0 && length as usize == size_of::<T>()).then(|| unsafe { value.assume_init() })
+    {
+        let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
+        let mut length = size_of_val(&peer) as libc::socklen_t;
+        // SAFETY: the descriptor is open while `stream` lives; the call writes at most `length` bytes, the size of `peer`, three
+        // integers that any bytes are valid for.
+        let result = unsafe { libc::getsockopt(std::os::fd::AsRawFd::as_raw_fd(stream), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut peer).cast(), &mut length) };
+        (result == 0 && length as usize == size_of_val(&peer)).then_some(peer.pid as u32)
+    }
 }
 
 /// The answer to a launch that opens; a `--wait` keeps the connection after it.
 const TAKEN: &str = "taken";
+
+/// The answer after `TAKEN` once the wait completed.
+const COMPLETED: &str = "completed";
 
 /// The answer to a launch that opens nothing.
 const REFUSED: &str = "refused";
@@ -352,33 +367,37 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_ends_with_its_connection_or_a_refusal() {
+    fn a_wait_ends_with_its_completion_a_refusal_or_the_end_of_the_app() {
         let dir = std::env::temp_dir().join(format!("rscode-launches-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
         let mut launches = listen(&socket).unwrap();
-        let mut instances = Vec::new();
-        for name in ["completed", "refused", "refused first"] {
-            let socket = socket.clone();
-            let instance = std::thread::spawn(move || send_to_running_instance(&socket, &[name.to_owned()], Path::new("/tmp"), Some(Path::new("/tmp"))));
+        let mut start = |name: &str| {
+            let (socket, args) = (socket.clone(), [name.to_owned()]);
+            let instance = std::thread::spawn(move || send_to_running_instance(&socket, &args, Path::new("/tmp"), Some(Path::new("/tmp"))));
             let Some(Launch::Open { args, answer, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
             assert_eq!(args, [name], "read while the others wait");
-            if name == "refused first" {
-                answer.refused();
-            }
+            (instance, answer)
+        };
+        let cases = [("completed\n", true), ("refused\n", false), ("", false), ("compl", false)];
+        let waiting = cases.map(|(last, completes)| {
+            let (instance, answer) = start(last);
             answer.taken();
-            instances.push((instance, answer));
-        }
-        let (refused_first, _answer) = instances.pop().unwrap();
-        assert_eq!(refused_first.join().unwrap(), Some(false), "it ends while its connection is open");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(instances.iter().map(|(instance, _)| instance.is_finished()).collect::<Vec<_>>(), [false, false]);
-        instances[1].1.refused();
-        let ended = instances.into_iter().map(|(instance, answer)| {
-            drop(answer);
-            instance.join().unwrap()
+            (last, completes, instance, answer)
         });
-        assert_eq!(ended.collect::<Vec<_>>(), [Some(true), Some(false)]);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(waiting.iter().all(|(.., instance, _)| !instance.is_finished()));
+        for (last, completes, instance, answer) in waiting {
+            write!(&*answer.0, "{last}").unwrap();
+            drop(answer);
+            assert_eq!(instance.join().unwrap(), Some(completes), "{last:?} after `taken`");
+        }
+        for (first, completes) in [("completed\n", true), ("refused\n", false)] {
+            let (instance, answer) = start(first);
+            write!(&*answer.0, "{first}").unwrap();
+            answer.taken();
+            assert_eq!(instance.join().unwrap(), Some(completes), "{first:?} ends it while its connection is open");
+        }
         #[cfg(unix)]
         std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -419,7 +438,7 @@ mod tests {
         // `//var/...` is on UNC host `var` to the check: that it is missing is not seen.
         let on_unc_host = PathBuf::from(format!("/{}", dir.join("missing").display()));
         std::fs::write(&marker, "").unwrap();
-        for marker in [&marker, &on_unc_host] {
+        for (marker, completes) in [(&marker, false), (&on_unc_host, true)] {
             let app = Listener::bind(&socket).unwrap();
             let instance = std::thread::spawn({
                 let (socket, marker) = (socket.clone(), marker.clone());
@@ -432,7 +451,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(300));
             assert!(!instance.is_finished(), "the app still runs: {}", marker.display());
             drop(app);
-            assert_eq!(instance.join().unwrap(), Some(true));
+            assert_eq!(instance.join().unwrap(), Some(completes), "an app that quits deletes its markers first: {}", marker.display());
             std::fs::remove_file(&socket).unwrap();
         }
         assert!(marker.exists());

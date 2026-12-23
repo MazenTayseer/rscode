@@ -254,7 +254,7 @@ fn main() -> anyhow::Result<()> {
     let own_marker = || Wait::from_args(command_line.as_ref()?)?.marker;
     match launch::send_to_running_instance(&socket, &args, &working_dir, command_line.as_ref().and_then(Wait::marker_path).as_deref()) {
         Some(true) => {
-            // The running instance deletes it, unless it crashed.
+            // The running instance deletes it, unless it is on a UNC host not allowed there.
             #[cfg(target_os = "macos")]
             if let Some(marker) = own_marker() {
                 let _ = std::fs::remove_file(marker);
@@ -266,7 +266,7 @@ fn main() -> anyhow::Result<()> {
             if let Some(marker) = own_marker() {
                 workbench::command_line::write_refusal(&marker);
             }
-            anyhow::bail!("the running instance is loading a window or quitting and opened nothing");
+            anyhow::bail!("the running instance opened nothing, or ended before the files closed");
         }
         None => {}
     }

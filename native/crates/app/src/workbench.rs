@@ -392,6 +392,8 @@ pub struct Workbench {
     unattended_restart_logged: String,
     /// The group and path of each editor `release_closed_wait_files` saw last, to tell a close from a move.
     wait_shown: Vec<(u32, PathBuf)>,
+    /// The path of each pending open that `end_wait_unless_replaced` follows.
+    wait_replacing: Vec<PathBuf>,
     /// `--wait` markers of command lines without files: deleted when this window closes.
     waits: Vec<command_line::Wait>,
     /// `--wait` of command lines whose editors are still opening.
@@ -892,6 +894,7 @@ impl Workbench {
             restored_at: None,
             unattended_restart_logged: String::new(),
             wait_shown: Vec::new(),
+            wait_replacing: Vec::new(),
             waits: Vec::new(),
             opening_waits: Vec::new(),
             extension_development: false,

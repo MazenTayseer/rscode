@@ -656,6 +656,81 @@ fn reopening_a_waited_file_as_a_notebook_waits_for_the_notebook(cx: &mut TestApp
     });
 }
 
+/// A replacement that fails leaves the wait to a later open of the file: another replacement, or one with no tab to replace.
+#[gpui::test]
+fn a_failed_replacement_keeps_the_wait_while_the_file_opens_again(cx: &mut TestAppContext) {
+    for (again, opens) in [("reopened", true), ("reopened", false), ("opened", true), ("opened", false)] {
+        let (dir, workbench, cx) = workbench_in("wait-replace-again", cx);
+        std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        workbench.update(cx, |workbench, _| {
+            workbench.host = HostSync::new(sender);
+            workbench.host.notebooks.serializers.push(crate::notebook::Serializer { handle: 1, view_type: "jupyter-notebook".into(), options: json!({}), registration: json!({}) });
+        });
+        let (marker, _) = wait_on_notebook("a.ipynb", &dir, &workbench, cx);
+        let uri = crate::editor::uri_value("file", &dir.join("a.ipynb"));
+        let as_text = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&uri, Some("default"), json!({}), window, cx)));
+        let reopen = |cx: &mut VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.reopen_with(&uri, "default", "jupyter-notebook", false, window, cx)));
+            cx.run_until_parked();
+        };
+        run(&workbench, cx, "workbench.action.reopenTextEditor");
+        reopen(cx);
+        match again {
+            "reopened" => {
+                as_text(cx);
+                cx.run_until_parked();
+                reopen(cx);
+            }
+            _ => workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&uri, Some("jupyter-notebook"), json!({}), window, cx))),
+        }
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()), "{again}: both are still read");
+        let mut reads: Vec<HostMessage> = host.try_iter().filter(|message| message.method == "resolveTextContent").collect();
+        assert_eq!(reads.len(), 2, "{again}");
+        let _ = reads.remove(0).reply.unwrap().send(Err(json!("unreadable")));
+        cx.run_until_parked();
+        assert!(marker.exists(), "{again}: the second open is pending");
+        let _ = reads.remove(0).reply.unwrap().send(if opens { Ok(json!("{}")) } else { Err(json!("unreadable")) });
+        cx.run_until_parked();
+        if opens {
+            answer_notebook(&host, cx);
+            assert!(marker.exists(), "{again}: its notebook is open");
+            run(&workbench, cx, "workbench.action.closeActiveEditor");
+        }
+        assert!(!marker.exists(), "{again}, opens {opens}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// A custom editor has no tab until its provider registers.
+#[gpui::test]
+fn a_failed_replacement_keeps_the_wait_while_a_custom_editor_opens(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-replace-custom", cx);
+    std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+    let (marker, _) = wait_on_notebook("a.ipynb", &dir, &workbench, cx);
+    let uri = crate::editor::uri_value("file", &dir.join("a.ipynb"));
+    run(&workbench, cx, "workbench.action.reopenTextEditor");
+    let (sender, host) = std::sync::mpsc::channel();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.host = HostSync::new(sender);
+        drop(workbench.reopen_with(&uri, "default", "jupyter-notebook", false, window, cx));
+        drop(workbench.open_custom_editor("test.edit".into(), uri.clone(), None, json!({}), window, cx));
+    });
+    cx.run_until_parked();
+    drop(host);
+    cx.run_until_parked();
+    assert!(marker.exists(), "the custom editor may open");
+    let provider = [json!({ "id": "test.edit", "location": { "scheme": "file", "path": "/ext" } }), json!("test.edit"), json!({}), json!({}), json!(false), json!(false)];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_custom_editors_request("$registerCustomEditorProvider", &provider, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 1);
+    assert!(marker.exists(), "the custom editor is open");
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    assert!(!marker.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// editor.ts `whenEditorClosed`: a file still dirty when its editor closes keeps the marker until it is saved
 /// (`onDidChangeDirty`), with no timer in between.
 #[gpui::test]

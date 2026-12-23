@@ -106,7 +106,7 @@ fn wait_for_refusals_with(mut unfinished: impl FnMut()) {
 }
 
 /// `--wait` of a command line: its marker file (none on a UNC host that is not allowed) and, from a second instance, the
-/// connection that ends the wait once dropped.
+/// connection that is told how the wait ended.
 #[derive(Clone)]
 pub(crate) struct Wait {
     pub marker: Option<PathBuf>,
@@ -129,6 +129,9 @@ impl Wait {
     pub fn complete(self) {
         if let Some(marker) = self.marker {
             let _ = std::fs::remove_file(marker);
+        }
+        if let Some(launch) = self.launch {
+            launch.completed();
         }
     }
 
@@ -451,7 +454,8 @@ impl Workbench {
     }
 
     /// After `keep_wait_on_replace`: `opened` as it is, with the close of `resource` counted when its replacement fails to
-    /// open. Port decision: upstream shows the error in the editor's place (editorPanes.ts `doShowError`).
+    /// open and no other open of it is pending. Port decision: upstream shows the error in the editor's place
+    /// (editorPanes.ts `doShowError`).
     pub(super) fn end_wait_unless_replaced(&mut self, resource: &Value, opened: Outcome, cx: &mut Context<Self>) -> Outcome {
         let Some(path) = waited_path(resource) else { return opened };
         match opened {
@@ -463,11 +467,17 @@ impl Workbench {
             }
             Outcome::Pending(opening) => {
                 let (reply, receiver) = futures::channel::oneshot::channel();
+                self.wait_replacing.push(path.clone());
                 cx.spawn(async move |workbench, cx| {
                     let result = opening.await;
-                    if !matches!(result, Ok(Ok(_))) {
-                        let _ = workbench.update(cx, |workbench, _| workbench.count_as_closed(&path));
-                    }
+                    let _ = workbench.update(cx, |workbench, _| {
+                        if let Some(index) = workbench.wait_replacing.iter().position(|replacing| *replacing == path) {
+                            workbench.wait_replacing.swap_remove(index);
+                        }
+                        if !matches!(result, Ok(Ok(_))) {
+                            workbench.count_as_closed(&path);
+                        }
+                    });
                     if let Ok(result) = result {
                         let _ = reply.send(result);
                     }
@@ -478,9 +488,17 @@ impl Workbench {
         }
     }
 
-    /// Ends the waits on `path` unless an editor shows it.
+    /// An open of `resource` while a replacement of it is pending: the wait may end only once this one settled too.
+    pub(super) fn join_pending_replacement(&mut self, resource: &Value, opened: Outcome, cx: &mut Context<Self>) -> Outcome {
+        match waited_path(resource).is_some_and(|path| self.wait_replacing.contains(&path)) {
+            true => self.end_wait_unless_replaced(resource, opened, cx),
+            false => opened,
+        }
+    }
+
+    /// Ends the waits on `path` unless an editor shows it or may still open.
     fn count_as_closed(&mut self, path: &Path) {
-        if self.wait_shown.iter().any(|(_, shown)| shown == path) {
+        if self.wait_shown.iter().any(|(_, shown)| shown == path) || self.wait_replacing.iter().any(|replacing| replacing == path) {
             return;
         }
         for wait in &mut self.wait_files {

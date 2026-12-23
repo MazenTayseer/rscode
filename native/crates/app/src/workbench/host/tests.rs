@@ -614,7 +614,7 @@ fn a_window_that_fails_to_open_refuses_its_wait(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_second_instance_waits_until_its_window_closes(cx: &mut TestAppContext) {
     let (window, ended, dir, _) = window_waiting_to_load("connection-until-close", cx);
-    let (answer, instance) = crate::launch::Answer::pair();
+    let (answer, mut instance) = crate::launch::Answer::pair();
     let marker = dir.join("second-marker");
     let args = ["", "--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "project"].map(String::from).to_vec();
     assert!(cx.update(|cx| super::start_open_window(args, dir.clone(), false, true, Some(answer), cx)));
@@ -625,7 +625,9 @@ fn a_second_instance_waits_until_its_window_closes(cx: &mut TestAppContext) {
     assert!((&instance).read(&mut [0]).is_err(), "nothing is answered while the window is open");
     window.downcast::<Workbench>().unwrap().update(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeWindow", vec![], window, cx))).unwrap();
     cx.run_until_parked();
-    assert_eq!((&instance).read(&mut [0]).unwrap(), 0, "the connection ends without a refusal");
+    let mut answered = String::new();
+    instance.read_to_string(&mut answered).unwrap();
+    assert_eq!(answered, "completed\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

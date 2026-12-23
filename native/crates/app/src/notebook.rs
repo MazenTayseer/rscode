@@ -28,7 +28,8 @@ pub struct Notebooks {
     pub kernels: kernels::Kernels,
     /// One per notebook editor tab, by the tab's model id.
     pub editors: Vec<NotebookEditor>,
-    /// Notebooks the extension host opened (`BoundModelReferenceCollection`): kept while no editor shows them.
+    /// Notebooks the extension host opened (`BoundModelReferenceCollection`) and pending opens, one entry per reference:
+    /// kept while no editor shows them.
     pub held: Vec<String>,
     /// What the extension host has: notebook URI strings, editor ids, the active editor, the visible ones.
     pub sent_documents: Vec<(String, Value)>,
@@ -44,6 +45,15 @@ pub struct Notebooks {
     pub interactive_window_open: bool,
     /// Renderer messages from the webviews (editor id, message) that wait for `onRenderer:<id>`, by renderer id.
     pub renderer_messages: std::collections::HashMap<String, Vec<(String, Value)>>,
+}
+
+impl Notebooks {
+    /// Lets go of one reference to `key`; another holder keeps its own.
+    pub fn release(&mut self, key: &str) {
+        if let Some(index) = self.held.iter().position(|held| held == key) {
+            self.held.remove(index);
+        }
+    }
 }
 
 /// An interactive window's or REPL editor's input editor model and its history (interactiveHistoryService.ts).

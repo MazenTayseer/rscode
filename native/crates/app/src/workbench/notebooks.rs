@@ -237,25 +237,26 @@ impl Workbench {
         // `BoundModelReferenceCollection.add`: the host's reference goes after three minutes.
         self.host.notebooks.held.push(key.clone());
         let expiring = key.clone();
-        cx.spawn(async move |workbench, cx| {
+        let expiry = cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(HOST_REFERENCE_AGE).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                let held = &mut workbench.host.notebooks.held;
-                if let Some(index) = held.iter().position(|held| *held == expiring) {
-                    held.remove(index);
-                }
+                workbench.host.notebooks.release(&expiring);
                 workbench.editors_changed(cx);
             });
-        })
-        .detach();
+        });
         if self.host.notebooks.model(&key).is_some() {
+            expiry.detach();
             return Outcome::Ready(Ok(uri));
         }
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
             let result = resolve_notebook(&workbench, cx, uri.clone(), view_type, None, false).await;
-            if result.is_err() {
-                let _ = workbench.update(cx, |workbench, _| workbench.host.notebooks.held.retain(|held| *held != key));
+            match result.is_err() {
+                true => {
+                    drop(expiry);
+                    let _ = workbench.update(cx, |workbench, _| workbench.host.notebooks.release(&key));
+                }
+                false => expiry.detach(),
             }
             let _ = sender.send(result.map(|_| uri));
         })
@@ -686,23 +687,19 @@ impl Workbench {
         }
         let (sender, receiver) = oneshot::channel();
         // The editor input's model reference: the resolved model stays until its editor shows it.
-        let opening = !self.host.notebooks.held.contains(&key);
-        if opening {
-            self.host.notebooks.held.push(key.clone());
-        }
+        self.host.notebooks.held.push(key.clone());
+        let resource = uri.clone();
         cx.spawn_in(window, async move |workbench, cx| {
             let result = resolve_notebook(&workbench, cx, uri.clone(), view_type, None, false).await;
             let shown = workbench.update_in(cx, |workbench, window, cx| {
                 let shown = result.and_then(|_| workbench.show_notebook(&key, &options, window, cx));
-                if opening {
-                    workbench.host.notebooks.held.retain(|held| *held != key);
-                }
+                workbench.host.notebooks.release(&key);
                 shown
             });
             let _ = sender.send(shown.unwrap_or_else(|_| Err(serialized_error("Canceled"))));
         })
         .detach();
-        Outcome::Pending(receiver)
+        self.join_pending_replacement(&resource, Outcome::Pending(receiver), cx)
     }
 
     /// Opens or activates the notebook's editor; the editor id the host knows it by.
@@ -1320,7 +1317,7 @@ impl Workbench {
                             },
                             Err(error) => Err(error),
                         };
-                        workbench.host.notebooks.held.retain(|key| *key != held);
+                        workbench.host.notebooks.release(&held);
                         shown
                     });
                     let _ = sender.send(shown.unwrap_or(Err(Value::Null)));
@@ -1543,4 +1540,45 @@ async fn resolve_notebook(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, 
         })
         .map_err(canceled)?;
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_sync::HostSync;
+
+    /// Each pending open has its own reference: one that fails lets go of no other's.
+    #[gpui::test]
+    fn a_failed_open_keeps_the_notebook_of_another_pending_open(cx: &mut gpui::TestAppContext) {
+        for first in ["$tryOpenNotebook", "an editor"] {
+            let (workbench, cx) = crate::workbench::update::tests::workbench(cx);
+            let (sender, host) = std::sync::mpsc::channel();
+            let uri = json!({ "$mid": 1, "scheme": "file", "path": "/notebooks/a.ipynb" });
+            let key = notebook::uri_string(&uri);
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.host = HostSync::new(sender);
+                workbench.register_notebook_serializer(1, "test-notebook", json!({}), json!({ "displayName": "Test", "filenamePattern": ["*.ipynb"] }));
+                match first {
+                    "an editor" => drop(workbench.open_notebook(uri.clone(), "test-notebook".into(), json!({}), window, cx)),
+                    _ => drop(workbench.try_open_notebook(uri.clone(), cx)),
+                }
+                drop(workbench.open_notebook(uri.clone(), "test-notebook".into(), json!({}), window, cx));
+            });
+            cx.run_until_parked();
+            let mut reads: Vec<_> = host.try_iter().filter(|message| message.method == "resolveTextContent").collect();
+            assert_eq!(reads.len(), 2, "{first}");
+            let _ = reads.remove(0).reply.unwrap().send(Err(json!("unreadable")));
+            cx.run_until_parked();
+            let _ = reads.remove(0).reply.unwrap().send(Ok(json!("{}")));
+            cx.run_until_parked();
+            let data = host.try_iter().find(|message| message.method == "$dataToNotebook").unwrap();
+            let _ = data.reply.unwrap().send(Ok(json!({ "cells": [], "metadata": {} })));
+            cx.run_until_parked();
+            workbench.update(cx, |workbench, _| {
+                assert!(workbench.host.notebooks.model(&key).is_some(), "{first}: its editor shows it");
+                assert_eq!(workbench.editors.active_tab().map(|tab| tab.document().path.clone()), Some(std::path::PathBuf::from(&key)));
+                assert!(workbench.host.notebooks.held.is_empty(), "{first}: nothing is pending");
+            });
+        }
+    }
 }

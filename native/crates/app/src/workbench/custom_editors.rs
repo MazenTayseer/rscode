@@ -879,9 +879,10 @@ impl Workbench {
             }).detach();
         }
         let (reply, receiver) = oneshot::channel();
-        custom_editors.pending.push(PendingOpen { id, view_type, resource, options, reply, diff, replaces });
+        let opened = self.join_pending_replacement(&resource, Outcome::Pending(receiver), cx);
+        self.webview_panels.custom_editors.pending.push(PendingOpen { id, view_type, resource, options, reply, diff, replaces });
         self.open_pending_custom_editors(window, cx);
-        Outcome::Pending(receiver)
+        opened
     }
 
     fn open_pending_custom_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {

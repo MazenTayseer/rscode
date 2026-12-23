@@ -249,12 +249,15 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
     true
 }
 
-/// AppKit can quit from the Dock without running the workbench's Quit command.
+/// AppKit can quit from the Dock without running the workbench's Quit command, which ends the `--wait` markers too.
 #[cfg(target_os = "macos")]
 pub(crate) fn watch_macos_quit(cx: &App) {
     cx.on_app_quit(|cx| {
         if cx.windows().into_iter().any(|handle| handle.downcast::<Workbench>().is_some()) {
             save_windows_state(cx);
+        }
+        for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+            let _ = handle.update(cx, |workbench, _, _| workbench.delete_wait_markers());
         }
         async {}
     }).detach();

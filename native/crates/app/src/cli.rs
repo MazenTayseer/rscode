@@ -145,8 +145,8 @@ pub fn main(process_args: Vec<String>, working_dir: &Path, app_root: &Path) -> i
     if parsed.flag("wait") {
         let completed = wait_until_deleted(wait_marker.as_deref(), &mut child, !cfg!(target_os = "macos"));
         if !completed {
-            eprintln!("{executable} did not open the files to wait for.");
-            // Port decision: upstream deletes the piped text here too; no editor showed it, so all of it stays on disk.
+            eprintln!("{executable} did not open the files to wait for, or ended before they closed.");
+            // Port decision: upstream deletes the piped text here too; no editor showed it or the app crashed, so all of it stays on disk.
             if let (Some(reader), Some(path)) = (stdin_reader, &stdin_file) {
                 let _ = reader.join();
                 eprintln!("The text from stdin is in: {}", path.display());

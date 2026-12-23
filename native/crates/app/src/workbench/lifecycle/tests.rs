@@ -132,6 +132,27 @@ fn native_quit_saves_the_last_open_window(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn native_quit_completes_the_waits(cx: &mut TestAppContext) {
+    let (workbench, window, dir) = open(cx, "{}");
+    use_app_state(&dir, window);
+    let marker = dir.join("marker");
+    std::fs::write(&marker, "").unwrap();
+    let (answer, mut instance) = crate::launch::Answer::pair();
+    instance.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    workbench.update(window, |workbench, _| workbench.waits.push(crate::workbench::command_line::Wait { marker: Some(marker.clone()), launch: Some(answer) }));
+    window.update(|_, cx| watch_macos_quit(cx));
+
+    cx.quit();
+
+    assert!(!marker.exists());
+    let mut answered = [0; 10];
+    std::io::Read::read_exact(&mut instance, &mut answered).unwrap();
+    assert_eq!(&answered, b"completed\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// windowsStateHandler.ts `toWindowState`: a window on a folder of another scheme is saved with its `folderUri`.
 #[gpui::test]
 fn quitting_a_window_of_another_scheme_saves_its_uri(cx: &mut TestAppContext) {

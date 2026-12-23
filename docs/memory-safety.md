@@ -48,7 +48,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/file_dialog/windows.rs` | COM file dialogs | Main thread, where GPUI initialized COM. Shell strings are freed once. |
 | `app/src/keyboard_layout/macos.rs` | Text Input Sources, `UCKeyTranslate` | The input source is released once. Layout data lives while its source does. |
 | `app/src/keyboard_layout/windows.rs` | `GetKeyboardLayout`, `GetKeyboardLayoutNameW`, `MapVirtualKeyW`, `ToUnicode`, `VkKeyScanW` | Buffers of the length each call writes; the key state array lives for the call. |
-| `app/src/launch.rs` | `AllowSetForegroundWindow` | A process id, no pointers. |
+| `app/src/launch.rs` | `AllowSetForegroundWindow`; `getsockopt` for the peer's process id | A process id, no pointers. A `pid_t` or `ucred` of integers, its own size as the length. |
 | `app/src/nls.rs` | `GetUserPreferredUILanguages` | The buffer has the length the first call asked for. |
 | `app/src/main.rs` | `std::env::set_var` and `remove_var` at startup | No other thread reads the environment yet: `remove_var` runs before any thread starts, and at `set_var` only the `launch` thread exists, and it reads none. See [Known weak points](#known-weak-points). |
 | `app/src/metered_connection.rs` | Network.framework path monitor; `INetworkCostManager` through COM | The monitor is never released. It copies the handler block. The cost manager and its event sink live on their own STA thread, which runs their message loop. |
