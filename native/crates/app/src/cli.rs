@@ -521,6 +521,24 @@ mod tests {
         std::fs::remove_file(&marker).unwrap();
     }
 
+    /// The app is this test again, in a process of its own.
+    #[test]
+    fn a_wait_refused_without_a_marker_or_a_connection_is_not_a_completed_one() {
+        const APP: &str = "RSCODE_TEST_REFUSES_ITS_WAIT";
+        if std::env::var_os(APP).is_some() {
+            crate::workbench::command_line::Wait { marker: None, launch: None }.refuse();
+            std::process::exit(crate::workbench::command_line::finish_refusals().is_err().into());
+        }
+        let marker = std::env::temp_dir().join(format!("rscode-cli-wait-unreported-{}", std::process::id()));
+        std::fs::write(&marker, "").unwrap();
+        let name = std::thread::current().name().unwrap().to_owned();
+        let mut app = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut app = app.args(["--exact", &name]).env(APP, "1").stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert!(!super::wait_until_deleted(Some(&marker), &mut app, true));
+        assert_eq!(app.wait().unwrap().code(), Some(1));
+        assert!(!marker.exists(), "the CLI deletes its marker");
+    }
+
     #[test]
     fn uninstall_extension_runs_in_the_cli_without_the_app() {
         let root = std::env::temp_dir().join(format!("rscode-cli-uninstall-{}", std::process::id()));

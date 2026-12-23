@@ -423,8 +423,7 @@ fn main() -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&socket);
     }
     exthost::wait_for_exits();
-    workbench::command_line::wait_for_refusals();
-    Ok(())
+    workbench::command_line::finish_refusals()
 }
 
 /// What every window shares: the command line, the folders, the built-in extensions scanned at startup and the

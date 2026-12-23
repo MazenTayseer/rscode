@@ -4,6 +4,7 @@
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -78,6 +79,9 @@ pub(crate) fn write_refusal(marker: &Path) {
 
 static REFUSALS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
+/// Whether the `--wait` this process was started with was refused.
+static OWN_WAIT_REFUSED: AtomicBool = AtomicBool::new(false);
+
 /// Runs `write` on `thread`, as the marker may be on a share that does not answer; here when no thread starts.
 fn write_on(thread: std::thread::Builder, write: impl Fn() + Send + Sync + 'static) {
     let write = Arc::new(write);
@@ -95,6 +99,14 @@ fn write_on(thread: std::thread::Builder, write: impl Fn() + Send + Sync + 'stat
 /// Before the process exits: until every refusal is written, 5 s at most.
 pub(crate) fn wait_for_refusals() {
     wait_for_refusals_with(|| {});
+}
+
+/// The end of `main`. A refusal the marker could not take reaches the CLI as this process's exit code (cli.rs
+/// `wait_until_deleted`), which would else read as a completed wait.
+pub(crate) fn finish_refusals() -> anyhow::Result<()> {
+    wait_for_refusals();
+    anyhow::ensure!(!OWN_WAIT_REFUSED.load(Ordering::SeqCst), "the files to wait for did not open");
+    Ok(())
 }
 
 fn wait_for_refusals_with(mut unfinished: impl FnMut()) {
@@ -137,6 +149,9 @@ impl Wait {
 
     /// No workbench took the files. A second instance marks its marker itself.
     pub fn refuse(self) {
+        if self.launch.is_none() {
+            OWN_WAIT_REFUSED.store(true, Ordering::SeqCst);
+        }
         match (self.launch, self.marker) {
             (Some(launch), _) => launch.refused(),
             (None, Some(marker)) => write_on(std::thread::Builder::new().name("refuse-wait".into()), move || write_refusal(&marker)),
