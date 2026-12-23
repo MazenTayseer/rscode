@@ -6,9 +6,12 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use futures::FutureExt as _;
+use futures::channel::oneshot;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
@@ -328,21 +331,60 @@ pub(crate) struct OpeningWait {
     opened: std::cell::Cell<bool>,
     /// Paths whose editor closed before the open settled, as a custom editor shows its tab while it resolves.
     closed: std::cell::RefCell<Vec<PathBuf>>,
+    /// Paths that did not open.
+    failed: std::cell::RefCell<Vec<PathBuf>>,
+    /// The paths of each open without an answer yet.
+    pending: std::cell::RefCell<Vec<(Vec<PathBuf>, oneshot::Receiver<Result<Value, Value>>)>>,
 }
 
 impl OpeningWait {
-    /// Until each of `outcomes` settled. One that stays pending does not hide that another opened.
-    async fn settle(&self, outcomes: Vec<Outcome>) {
-        let settle = |outcome| async {
-            let opened = match outcome {
-                Outcome::Ready(result) => result.is_ok(),
-                Outcome::Pending(receiver) => matches!(receiver.await, Ok(Ok(_))),
-            };
-            if opened {
-                self.opened.set(true);
+    fn new(wait: Wait, opens: Vec<(Vec<PathBuf>, Outcome)>) -> Self {
+        let opening = Self { wait: std::cell::Cell::new(Some(wait)), opened: Default::default(), closed: Default::default(), failed: Default::default(), pending: Default::default() };
+        for (paths, outcome) in opens {
+            match outcome {
+                Outcome::Ready(result) => opening.settled(paths, result.is_ok()),
+                Outcome::Pending(receiver) => opening.pending.borrow_mut().push((paths, receiver)),
             }
-        };
-        futures::future::join_all(outcomes.into_iter().map(settle)).await;
+        }
+        opening.take_answers();
+        opening
+    }
+
+    fn settled(&self, paths: Vec<PathBuf>, opened: bool) {
+        match opened {
+            true => self.opened.set(true),
+            false => self.failed.borrow_mut().extend(paths),
+        }
+    }
+
+    /// Until every open settled. One that stays pending does not hide that another opened.
+    async fn settle(&self) {
+        std::future::poll_fn(|cx| {
+            self.settle_answered(|receiver| receiver.poll_unpin(cx).map(|answer| matches!(answer, Ok(Ok(_)))));
+            match self.pending.borrow().is_empty() {
+                true => Poll::Ready(()),
+                false => Poll::Pending,
+            }
+        })
+        .await;
+    }
+
+    /// The answers that came before `settle` ran again.
+    fn take_answers(&self) {
+        self.settle_answered(|receiver| match receiver.try_recv() {
+            Ok(None) => Poll::Pending,
+            answer => Poll::Ready(matches!(answer, Ok(Some(Ok(_))))),
+        });
+    }
+
+    fn settle_answered(&self, mut opened: impl FnMut(&mut oneshot::Receiver<Result<Value, Value>>) -> Poll<bool>) {
+        self.pending.borrow_mut().retain_mut(|(paths, receiver)| match opened(receiver) {
+            Poll::Ready(opened) => {
+                self.settled(std::mem::take(paths), opened);
+                false
+            }
+            Poll::Pending => true,
+        });
     }
 
     /// Complete when a file opened, else refused; nothing once it ended or its files are tracked.
@@ -373,29 +415,28 @@ impl Workbench {
     /// cache and whether its editors are known, for `open_startup_file`.
     pub(crate) fn open_command_line_files(&mut self, files: FilesToOpen, startup: Option<(&[String], bool)>, window: &mut Window, cx: &mut Context<Self>) {
         let file_uri = |path: &Path| uri_value("file", path);
-        let mut outcomes = Vec::new();
+        let mut opens = Vec::new();
         if let [input1, input2, base, result] = &files.merge[..] {
             let input = |path: &PathBuf| json!({ "uri": file_uri(path), "title": path.file_name().map(|name| name.to_string_lossy()), "description": "" });
             let args = json!({ "base": file_uri(base), "input1": input(input1), "input2": input(input2), "output": file_uri(result) });
-            outcomes.push(self.execute_command("_open.mergeEditor", vec![args], window, cx));
+            opens.push((vec![result.clone()], self.execute_command("_open.mergeEditor", vec![args], window, cx)));
         } else if let [original, modified] = &files.diff[..] {
             let args = vec![file_uri(original), file_uri(modified), Value::Null, json!([null, { "pinned": true }])];
-            outcomes.push(self.execute_command("_workbench.diff", args, window, cx));
+            opens.push((files.diff.clone(), self.execute_command("_workbench.diff", args, window, cx)));
         }
         for file in &files.open {
             // editor.ts `pathsToEditors`: a file that does not exist opens untitled, saved to its path (`forceUntitled`).
-            if !file.path.exists() {
-                outcomes.push(self.execute_command("_workbench.open", vec![uri_value("untitled", &file.path), json!([null, { "pinned": true }])], window, cx));
-                continue;
-            }
-            match (file.line, startup) {
-                (Some(line), _) => {
-                    let selection = json!({ "startLineNumber": line, "startColumn": file.column.unwrap_or(1) });
-                    outcomes.push(self.execute_command("_workbench.open", vec![file_uri(&file.path), json!([null, { "pinned": true, "selection": selection }])], window, cx));
-                }
-                (None, Some((resolver_cache, editors_known))) => outcomes.push(self.open_startup_file(file.path.clone(), resolver_cache, editors_known, window, cx)),
-                (None, None) => outcomes.push(self.open_disk_resource("file", file.path.clone(), true, window, cx)),
-            }
+            let outcome = if !file.path.exists() {
+                self.execute_command("_workbench.open", vec![uri_value("untitled", &file.path), json!([null, { "pinned": true }])], window, cx)
+            } else if let Some(line) = file.line {
+                let selection = json!({ "startLineNumber": line, "startColumn": file.column.unwrap_or(1) });
+                self.execute_command("_workbench.open", vec![file_uri(&file.path), json!([null, { "pinned": true, "selection": selection }])], window, cx)
+            } else if let Some((resolver_cache, editors_known)) = startup {
+                self.open_startup_file(file.path.clone(), resolver_cache, editors_known, window, cx)
+            } else {
+                self.open_disk_resource("file", file.path.clone(), true, window, cx)
+            };
+            opens.push((vec![file.path.clone()], outcome));
         }
         let Some(wait) = files.wait.clone() else { return };
         if files.is_empty() {
@@ -404,23 +445,17 @@ impl Workbench {
         }
         let paths = files.paths_to_wait_for();
         // Before the task runs: the window may close first. An open custom editor has answered by now.
-        for outcome in &mut outcomes {
-            if let Outcome::Pending(receiver) = outcome
-                && let Ok(Some(result)) = receiver.try_recv()
-            {
-                *outcome = Outcome::Ready(result);
-            }
-        }
-        let opened = outcomes.iter().any(|outcome| matches!(outcome, Outcome::Ready(Ok(_))));
-        let opening = Rc::new(OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(opened), closed: Default::default() });
+        let opening = Rc::new(OpeningWait::new(wait, opens));
         self.opening_waits.push(opening.clone());
         cx.spawn_in(window, async move |workbench, cx| {
-            opening.settle(outcomes).await;
+            opening.settle().await;
             let _ = workbench.update(cx, |workbench, _| {
                 workbench.opening_waits.retain(|other| !Rc::ptr_eq(other, &opening));
                 if opening.opened.get() && let Some(wait) = opening.wait.take() {
-                    let closed = opening.closed.take();
-                    let is_open = |path: &&PathBuf| !closed.contains(path) || workbench.wait_shown.iter().any(|(_, shown)| shown == *path);
+                    let (closed, failed) = (opening.closed.take(), opening.failed.take());
+                    let is_shown = |path: &PathBuf| workbench.wait_shown.iter().any(|(_, shown)| shown == path);
+                    // A replacement that is still pending counts its own failure (`count_as_closed`).
+                    let is_open = |path: &&PathBuf| is_shown(path) || !closed.contains(path) && (!failed.contains(path) || workbench.wait_replacing.contains(path));
                     let open = paths.iter().filter(is_open).cloned().collect();
                     workbench.wait_files.push(WaitFiles { wait, open, paths });
                     workbench.release_closed_wait_files();
@@ -572,6 +607,7 @@ impl Workbench {
         let mut waits = std::mem::take(&mut self.waits);
         waits.extend(std::mem::take(&mut self.wait_files).into_iter().map(|files| files.wait));
         for opening in std::mem::take(&mut self.opening_waits) {
+            opening.take_answers();
             match opening.opened.get() {
                 true => waits.extend(opening.wait.take()),
                 false => opening.end(),

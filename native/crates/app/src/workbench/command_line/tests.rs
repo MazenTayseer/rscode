@@ -357,10 +357,10 @@ fn a_wait_ends_as_complete_once_one_of_its_files_opened() {
         let marker = std::env::temp_dir().join(format!("rscode-wait-one-of-two-{opened}-{}", std::process::id()));
         std::fs::write(&marker, "").unwrap();
         let wait = super::Wait { marker: Some(marker.clone()), ..Default::default() };
-        let opening = super::OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(false), closed: Default::default() };
         let (_still_opening, pending) = futures::channel::oneshot::channel();
         let other = if opened { Ok(serde_json::Value::Null) } else { Err(serde_json::Value::Null) };
-        assert!(opening.settle(vec![super::Outcome::Pending(pending), super::Outcome::Ready(other)]).now_or_never().is_none());
+        let opening = super::OpeningWait::new(wait, vec![(Vec::new(), super::Outcome::Pending(pending)), (Vec::new(), super::Outcome::Ready(other))]);
+        assert!(opening.settle().now_or_never().is_none());
         opening.end();
         super::wait_for_refusals();
         assert_eq!(std::fs::read_to_string(&marker).ok(), left);
@@ -387,6 +387,56 @@ fn a_wait_whose_notebook_fails_to_open_is_refused(cx: &mut TestAppContext) {
         cx.run_until_parked();
         super::wait_for_refusals();
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "refused");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The test's extension host does not answer, so a.ipynb fails to open; without `last`, a.txt closes before that.
+#[gpui::test]
+fn a_file_that_fails_to_open_does_not_hold_the_wait_of_another(cx: &mut TestAppContext) {
+    for last in [true, false] {
+        let (dir, workbench, cx) = workbench_in("wait-one-failed", cx);
+        contribute_notebooks(&workbench, cx);
+        std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+        let marker = dir.join("marker");
+        std::fs::write(&marker, "").unwrap();
+        let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.ipynb", "a.txt"], &dir).files;
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_command_line_files(files, None, window, cx);
+            workbench.release_closed_wait_files();
+            if !last {
+                workbench.editors.close(0);
+                workbench.release_closed_wait_files();
+            }
+        });
+        if last {
+            cx.run_until_parked();
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "", "a.txt is still open");
+            run(&workbench, cx, "workbench.action.closeActiveEditor");
+        }
+        cx.run_until_parked();
+        assert!(!marker.exists(), "a.txt closed last: {last}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The window closes between the answer and the task that waits for it.
+#[gpui::test]
+fn a_window_that_closes_as_an_open_answers_counts_its_answer(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-answered", cx);
+    let marker = dir.join("marker");
+    for (answer, left) in [(Ok(json!(null)), None), (Err(json!(null)), Some("refused".to_owned()))] {
+        std::fs::write(&marker, "").unwrap();
+        let wait = super::Wait { marker: Some(marker.clone()), ..Default::default() };
+        let (reply, pending) = futures::channel::oneshot::channel();
+        let opening = std::rc::Rc::new(super::OpeningWait::new(wait, vec![(vec![dir.join("a.txt")], super::Outcome::Pending(pending))]));
+        workbench.update(cx, |workbench, _| {
+            workbench.opening_waits.push(opening);
+            reply.send(answer).unwrap();
+            workbench.delete_wait_markers();
+        });
+        super::wait_for_refusals();
+        assert_eq!(std::fs::read_to_string(&marker).ok(), left);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
