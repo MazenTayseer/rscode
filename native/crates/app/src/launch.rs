@@ -110,6 +110,7 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait
         // SAFETY: takes a process id; no pointers pass.
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
     }
+    let app = server_process_id(&stream);
     let launched_from_cli = std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1");
     let message = json!({ "args": args, "cwd": cwd, "launchedFromCli": launched_from_cli });
     writeln!(stream, "{message}").ok()?;
@@ -132,7 +133,7 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait
             // closes the connection at once. It deletes the marker once the files closed. A marker on a UNC host is not looked
             // at, as the host may not be allowed: the CLI sees it go, and this process ends with that app.
             let on_unc_host = files::unc::unc_access_error(&marker.to_string_lossy(), &[]).is_some();
-            while (on_unc_host || marker.exists()) && listens(&Stream::connect(socket)) {
+            while (on_unc_host || marker.exists()) && listens(&Stream::connect(socket), app) {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
@@ -140,9 +141,34 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait
     Some(answer.trim_end() != REFUSED)
 }
 
-/// Whether an app listens on the socket that `connection` was made to. One whose pipe stays busy on Windows still runs.
-fn listens(connection: &std::io::Result<Stream>) -> bool {
-    connection.as_ref().map_or_else(|error| error.kind() == std::io::ErrorKind::TimedOut, |_| true)
+/// Whether the process `app` listens on the socket that `connection` was made to: another one there started after it
+/// exited. One whose pipe stays busy on Windows still runs.
+fn listens(connection: &std::io::Result<Stream>, app: Option<u32>) -> bool {
+    match connection {
+        Ok(stream) => app.is_none() || server_process_id(stream).is_none_or(|server| Some(server) == app),
+        Err(error) => error.kind() == std::io::ErrorKind::TimedOut,
+    }
+}
+
+/// The process that listens on the socket `stream` connected to; None when the system does not tell.
+fn server_process_id(stream: &Stream) -> Option<u32> {
+    #[cfg(windows)]
+    return stream.server_process_id().ok();
+    #[cfg(target_os = "macos")]
+    return socket_option::<libc::pid_t>(stream, libc::SOL_LOCAL, libc::LOCAL_PEERPID).map(|pid| pid as u32);
+    #[cfg(target_os = "linux")]
+    return socket_option::<libc::ucred>(stream, libc::SOL_SOCKET, libc::SO_PEERCRED).map(|peer| peer.pid as u32);
+}
+
+/// `T` is the plain C type the system fills for `option`.
+#[cfg(unix)]
+fn socket_option<T: Copy>(stream: &Stream, level: libc::c_int, option: libc::c_int) -> Option<T> {
+    let mut value = std::mem::MaybeUninit::<T>::zeroed();
+    let mut length = size_of::<T>() as libc::socklen_t;
+    // SAFETY: the descriptor is open while `stream` lives; the call writes at most `length` bytes, the size of `value`.
+    let result = unsafe { libc::getsockopt(std::os::fd::AsRawFd::as_raw_fd(stream), level, option, value.as_mut_ptr().cast(), &mut length) };
+    // SAFETY: the callers' types are plain integers, valid when zeroed, and the call filled the value.
+    (result == 0 && length as usize == size_of::<T>()).then(|| unsafe { value.assume_init() })
 }
 
 /// The answer to a launch that opens; a `--wait` keeps the connection after it.
@@ -414,15 +440,31 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_took_the_place_of_the_older_one_is_not_waited_on() {
+        let dir = std::env::temp_dir().join(format!("rscode-older-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = socket_path(&dir);
+        let _launches = listen(&socket).unwrap();
+        let connection = Stream::connect(&socket);
+        let app = server_process_id(connection.as_ref().unwrap());
+        assert_eq!(app, Some(std::process::id()));
+        assert!(listens(&connection, app));
+        assert!(!listens(&connection, Some(std::process::id() + 1)), "another process listens");
+        #[cfg(unix)]
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_app_whose_pipe_is_busy_still_listens() {
         use std::io::ErrorKind;
-        assert!(listens(&Err(ErrorKind::TimedOut.into())));
+        assert!(listens(&Err(ErrorKind::TimedOut.into()), Some(1)));
         for gone in [ErrorKind::NotFound, ErrorKind::ConnectionRefused] {
-            assert!(!listens(&Err(gone.into())));
+            assert!(!listens(&Err(gone.into()), Some(1)));
         }
         // ERROR_SEM_TIMEOUT, as `WaitNamedPipeW` fails.
         #[cfg(windows)]
-        assert!(listens(&Err(std::io::Error::from_raw_os_error(121))));
+        assert!(listens(&Err(std::io::Error::from_raw_os_error(121)), Some(1)));
     }
 
     /// diagnosticsMainService.ts `getMainDiagnostics`: each window with its title and folders.

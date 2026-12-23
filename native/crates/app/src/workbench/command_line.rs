@@ -450,6 +450,48 @@ impl Workbench {
         self.wait_shown.retain(|(_, shown)| Some(shown) != path.as_ref());
     }
 
+    /// After `keep_wait_on_replace`: `opened` as it is, with the close of `resource` counted when its replacement fails to
+    /// open. Port decision: upstream shows the error in the editor's place (editorPanes.ts `doShowError`).
+    pub(super) fn end_wait_unless_replaced(&mut self, resource: &Value, opened: Outcome, cx: &mut Context<Self>) -> Outcome {
+        let Some(path) = waited_path(resource) else { return opened };
+        match opened {
+            Outcome::Ready(result) => {
+                if result.is_err() {
+                    self.count_as_closed(&path);
+                }
+                Outcome::Ready(result)
+            }
+            Outcome::Pending(opening) => {
+                let (reply, receiver) = futures::channel::oneshot::channel();
+                cx.spawn(async move |workbench, cx| {
+                    let result = opening.await;
+                    if !matches!(result, Ok(Ok(_))) {
+                        let _ = workbench.update(cx, |workbench, _| workbench.count_as_closed(&path));
+                    }
+                    if let Ok(result) = result {
+                        let _ = reply.send(result);
+                    }
+                })
+                .detach();
+                Outcome::Pending(receiver)
+            }
+        }
+    }
+
+    /// Ends the waits on `path` unless an editor shows it.
+    fn count_as_closed(&mut self, path: &Path) {
+        if self.wait_shown.iter().any(|(_, shown)| shown == path) {
+            return;
+        }
+        for wait in &mut self.wait_files {
+            wait.open.retain(|open| open != path);
+        }
+        for opening in &self.opening_waits {
+            opening.closed.borrow_mut().push(path.to_path_buf());
+        }
+        self.delete_saved_wait_markers();
+    }
+
     /// The resource of a notebook, custom editor or media preview tab.
     fn tab_resource(&self, tab: &crate::editor::OpenEditor) -> Option<&Value> {
         let document = tab.document();

@@ -592,15 +592,68 @@ fn reopening_a_waited_file_with_another_editor_is_not_a_close(cx: &mut TestAppCo
     }
 }
 
+/// Answers the calls that read a notebook file.
+fn answer_notebook(host: &std::sync::mpsc::Receiver<HostMessage>, cx: &mut VisualTestContext) {
+    while let Ok(message) = host.try_recv() {
+        let answer = match message.method {
+            "resolveTextContent" => json!("{}"),
+            "$dataToNotebook" => json!({ "cells": [], "metadata": {} }),
+            _ => continue,
+        };
+        let _ = message.reply.unwrap().send(Ok(answer));
+        cx.run_until_parked();
+    }
+}
+
+/// Replaces the editor of a waited `file` with a notebook editor by `replace`: the wait ends once that one closes, or at
+/// once when it fails to open.
+fn replace_with_notebook(file: &str, cx: &mut TestAppContext, replace: impl Fn(&Path, &str, &gpui::Entity<Workbench>, &mut VisualTestContext)) {
+    // The first round's window stays open: the second one's notebook opens in its own window.
+    for opens in [true, false] {
+        let (dir, workbench, cx) = workbench_in(&format!("wait-replace-{file}"), cx);
+        std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        workbench.update(cx, |workbench, _| {
+            workbench.host = HostSync::new(sender);
+            workbench.host.notebooks.serializers.push(crate::notebook::Serializer { handle: 1, view_type: "jupyter-notebook".into(), options: json!({}), registration: json!({}) });
+        });
+        let (marker, key) = wait_on_notebook(file, &dir, &workbench, cx);
+        replace(&dir, &key, &workbench, cx);
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()), "the notebook is still read");
+        assert!(marker.exists(), "{file}: its notebook may open");
+        if opens {
+            answer_notebook(&host, cx);
+            let shown = workbench.read_with(cx, |workbench, _| workbench.editors.active_tab().unwrap().document().path.clone());
+            assert_eq!(shown, PathBuf::from(crate::notebook::uri_string(&crate::editor::uri_value("file", &dir.join(file)))));
+            assert!(marker.exists(), "{file}: its notebook is open");
+            run(&workbench, cx, "workbench.action.closeActiveEditor");
+        } else {
+            drop(host);
+            cx.run_until_parked();
+            assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()));
+        }
+        assert!(!marker.exists(), "{file}, opens {opens}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[gpui::test]
-fn saving_a_waited_new_notebook_to_its_path_is_not_a_close(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = workbench_in("wait-save-notebook", cx);
-    let (marker, key) = wait_on_notebook("missing.ipynb", &dir, &workbench, cx);
-    let source = crate::editor::uri_value("untitled", &dir.join("missing.ipynb"));
-    workbench.update(cx, |workbench, cx| workbench.replace_notebook_editor(&key, &source, true, &dir.join("missing.ipynb"), "jupyter-notebook", cx));
-    cx.run_until_parked();
-    assert!(marker.exists(), "the saved notebook opens in its place");
-    std::fs::remove_dir_all(dir).unwrap();
+fn saving_a_waited_new_notebook_to_its_path_waits_for_the_saved_one(cx: &mut TestAppContext) {
+    replace_with_notebook("missing.ipynb", cx, |dir, key, workbench, cx| {
+        let target = dir.join("missing.ipynb");
+        let source = crate::editor::uri_value("untitled", &target);
+        workbench.update(cx, |workbench, cx| workbench.replace_notebook_editor(key, &source, true, &target, "jupyter-notebook", cx));
+    });
+}
+
+#[gpui::test]
+fn reopening_a_waited_file_as_a_notebook_waits_for_the_notebook(cx: &mut TestAppContext) {
+    replace_with_notebook("a.ipynb", cx, |dir, _, workbench, cx| {
+        run(workbench, cx, "workbench.action.reopenTextEditor");
+        let uri = crate::editor::uri_value("file", &dir.join("a.ipynb"));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.reopen_with(&uri, "default", "jupyter-notebook", false, window, cx)));
+    });
 }
 
 /// editor.ts `whenEditorClosed`: a file still dirty when its editor closes keeps the marker until it is saved

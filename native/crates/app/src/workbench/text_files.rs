@@ -520,8 +520,10 @@ impl Workbench {
 
     /// Runs `run` with the workbench's window, for work a caller without one must do there.
     pub(super) fn in_window(&self, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) {
+        let this = cx.entity_id();
         cx.spawn(async move |_, cx| {
-            let window = cx.update(|cx| cx.windows().into_iter().find_map(|window| window.downcast::<Workbench>()));
+            let is_own = |window: &gpui::WindowHandle<Workbench>, cx: &gpui::App| window.entity(cx).is_ok_and(|workbench| workbench.entity_id() == this);
+            let window = cx.update(|cx| cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()).find(|window| is_own(window, cx)));
             if let Some(window) = window {
                 let _ = window.update(cx, |workbench, window, cx| run(workbench, window, cx));
             }

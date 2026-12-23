@@ -528,7 +528,10 @@ impl Workbench {
             self.editors.close(index);
         }
         let view_type = view_type.to_owned();
-        self.in_window(cx, move |workbench, window, cx| drop(workbench.open_with_resolver(&target_uri, Some(&view_type), json!({ "pinned": true }), window, cx)));
+        self.in_window(cx, move |workbench, window, cx| {
+            let opened = workbench.open_with_resolver(&target_uri, Some(&view_type), json!({ "pinned": true }), window, cx);
+            drop(workbench.end_wait_unless_replaced(&target_uri, opened, cx));
+        });
         self.editors_changed(cx);
     }
 

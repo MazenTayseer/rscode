@@ -600,10 +600,13 @@ impl Workbench {
             }
             None => self.open_with_resolver(resource, Some(editor_id), options, window, cx),
         };
-        if let Some(index) = replaced_at {
-            self.take_replaced_place(group, index, cx);
+        match replaced_at {
+            Some(index) => {
+                self.take_replaced_place(group, index, cx);
+                self.end_wait_unless_replaced(resource, outcome, cx)
+            }
+            None => outcome,
         }
-        outcome
     }
 
     /// The editor a reopen opened in the active group takes the place of the one it closed there, pinned.
