@@ -45,7 +45,7 @@ fn launch_vs_code_opens_an_extension_development_window_with_the_debug_flags(cx:
     let (sender, host) = std::sync::mpsc::channel();
     let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
     let request = json!({ "type": "request", "seq": 3, "command": "launchVSCode", "arguments": {
-        "args": [{ "prefix": "--debugId=s" }, { "prefix": "--inspect-brk-extensions=9229" }, { "prefix": "--extensionDevelopmentPath=", "path": { "$mid": 1, "scheme": "file", "path": "/tmp/ext" } }],
+        "args": [{ "prefix": "--debugId=s" }, { "prefix": "--inspect-brk-extensions=9229" }, { "prefix": "--extensionDevelopmentPath=", "path": { "$mid": 1, "scheme": "file", "path": "/tmp/ext" } }, { "prefix": "--wait" }, { "prefix": "--waitMarkerFilePath=", "path": "/tmp/marker" }],
         "env": { "A": "1" },
     } });
     workbench.update_in(vcx, |workbench, window, cx| {
@@ -58,6 +58,9 @@ fn launch_vs_code_opens_an_extension_development_window_with_the_debug_flags(cx:
     let opened: Vec<_> = vcx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.read_with(vcx, |workbench, _| workbench.development.clone().map(|development| (development.extension_path, workbench.extension_host_debug.clone()))).ok().flatten()).collect();
     let env = [("A".to_owned(), "1".to_owned())].into_iter().collect();
     assert_eq!(opened, [(std::path::absolute("/tmp/ext").unwrap(), ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env })]);
+    for handle in vcx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+        assert!(handle.read_with(vcx, |workbench, _| workbench.waits.is_empty()).unwrap(), "extensionHostDebugIpc.ts passes no wait marker");
+    }
 }
 
 /// debugService.ts `onDidEndAdapter` (#3905): the end of a 'Run Without Debugging' extension host session closes its

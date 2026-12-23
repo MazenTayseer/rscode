@@ -628,7 +628,9 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
     let Some(development) = ExtensionDevelopment::from_args(args)? else { anyhow::bail!("no --extensionDevelopmentPath") };
     let host_debug = ExtensionHostDebug::from_args(args);
     let (parsed, _) = crate::argv::parse_and_validate(args).map_err(anyhow::Error::msg)?;
-    let CommandLine { workspaces, files, .. } = CommandLine::from_args(&parsed, &std::env::current_dir()?);
+    let CommandLine { workspaces, mut files, .. } = CommandLine::from_args(&parsed, &std::env::current_dir()?);
+    // extensionHostDebugIpc.ts passes no `waitMarkerFileURI`.
+    files.wait = None;
     cx.defer(move |cx| {
         let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
         let existing = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.development.as_ref().is_some_and(|open| open.extension_path == development.extension_path)));
