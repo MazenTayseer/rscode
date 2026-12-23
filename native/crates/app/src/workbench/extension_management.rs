@@ -731,11 +731,15 @@ impl Workbench {
         self.menus.extend(crate::menus::extension_menus(&running));
         self.command_icons = crate::menus::command_icons(&running);
         self.submenu_icons = crate::menus::submenu_icons(&running);
+        self.submenu_ids = crate::menus::submenu_ids(&running);
         self.set_default_keybindings(crate::keybindings::default_keybindings(&running));
         if let Some(file) = self.keybindings.user_file.clone() {
             self.set_user_keybindings(crate::keybindings::user_keybindings(&file));
         }
         self.set_command_palette_menu(crate::command_palette::menu(&running));
+        // The rebuild above drops the items `profiles_changed` adds on top of the core and extension
+        // contributions: the Profiles menus, each profile's palette item and the settings import item.
+        self.profiles_changed(cx);
         match crate::theme::color_themes(&running) {
             Ok(themes) => self.color_themes = themes,
             Err(error) => eprintln!("[extensions] reading color themes: {error:#}"),

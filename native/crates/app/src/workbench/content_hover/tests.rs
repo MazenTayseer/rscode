@@ -757,6 +757,63 @@ fn alt_click_on_a_markdown_file_link_opens_it_to_the_side(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// rscode#1567: a click on a hover's file link puts the cursor on its `#L<line>,<column>` (openerService.ts
+/// `EditorOpener`), in the file the hover shows over and in one not open yet.
+#[gpui::test]
+fn a_click_on_a_markdown_file_link_goes_to_its_position(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open_text(cx, "link-position", &"text\n".repeat(60));
+    std::fs::write(dir.join("b.txt"), "text\n".repeat(60)).unwrap();
+    for (name, fragment, position) in [("a.txt", "L42,3", Position::new(41, 2)), ("a.txt", "L7", Position::new(6, 0)), ("b.txt", "L30,2", Position::new(29, 1))] {
+        let link = config::uri::Uri::file(&dir.join(name).to_string_lossy()).to_string(false);
+        // The hover shows over the first line, which the link before scrolled away.
+        workbench.update(cx, |workbench, cx| {
+            let viewport = workbench.editors.viewport;
+            workbench.editors.active_mut().unwrap().set_scroll(0., 0., viewport);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        show_markdown(&workbench, cx, &format!("[Follow the link to its position]({link}#{fragment})"));
+        let on_link = cx.debug_bounds("content-hover").expect("the hover draws").origin + point(gpui::px(40.), gpui::px(12.));
+        cx.simulate_mouse_down(on_link, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(on_link, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            assert_eq!((editor.document().name(), editor.selection().head), (name.to_string(), position), "#{fragment}");
+        });
+    }
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A markdown file link with a position opens its file as the Explorer does: a binary file shows its placeholder and a
+/// `.code-search` file the search editor.
+#[gpui::test]
+fn a_markdown_file_link_with_a_position_keeps_the_file_s_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open_text(cx, "link-editor", "text\n");
+    std::fs::write(dir.join("b.bin"), [0x89, 0, 1, 2, 0, 0, b'\n', b'x']).unwrap();
+    std::fs::write(dir.join("c.code-search"), "# Query: text\n\n").unwrap();
+    let mut follow = |name: &str| {
+        let link = format!("{}#L2,1", config::uri::Uri::file(&dir.join(name).to_string_lossy()).to_string(false));
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
+        cx.run_until_parked();
+    };
+    follow("b.bin");
+    follow("c.code-search");
+    // A target without a scheme is no file.
+    let editors = workbench.read_with(cx, |workbench, _| workbench.editors.editors.len());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link("#heading", window, cx));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), editors);
+    workbench.read_with(cx, |workbench, _| {
+        let binary = workbench.editors.editors.iter().find(|editor| editor.document().name() == "b.bin").unwrap();
+        assert_eq!(binary.document().open_error, Some(crate::editor::OpenError::Binary(8)));
+        assert!(workbench.editors.editors.iter().all(|editor| !(editor.document().scheme == "file" && editor.document().name() == "c.code-search")));
+        assert!(workbench.active_search_editor().is_some());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// markdownRenderer.ts `getMarkdownLinkOpenOptions` (#352736): a middle click on a hover's file link opens it in the
 /// modal editor when `workbench.editor.openLinksInModalOnMiddleClick` is on, and in the active group when it is off.
 #[gpui::test]

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Startup, memory and quit benchmark of whole apps, measured from outside the same way for each (port/results/project/benchmark.md).
 # Per app: one user data dir and one empty extensions dir for all its runs, a first warm-up run not counted, then RUNS
-# runs; runs alternate between apps. A run launches the command with the folder, then measures:
+# rounds. Each round runs every app once, in a new random order, so no app always follows the same one. A run waits until
+# the 1-minute load is under MAX_LOAD, launches the command with the folder, then measures:
 #   window: launch to the first on-screen window of the launched process (port/tools/perf/bench-window.swift)
 #   ready: launch to the start of the first 2 s, after the window, in which the process tree used under 10% of a core in
-#          each 0.5 s
-#   cpu: CPU time of the process tree at ready (processes that exited before are not counted)
+#          each 0.5 s (port/tools/perf/bench-memory.swift, a sample every 50 ms)
+#   cpu: CPU time of the process tree at ready, with the processes that exited before
+# The first LONG_RUNS rounds also measure what needs 90 s; the others quit at ready, so a start gets more samples:
 #   idle: CPU of the tree from IDLE_FROM s after launch over IDLE_SECONDS, % of a core: one window for every app, past
 #         startup and extension activation (VS Code 1.148.0 bursts at about 30 s)
 #   memory (port/tools/perf/bench-memory.swift, from launch to the end of the idle window, every process of the tree, kept
@@ -14,7 +16,7 @@
 #          the tree at the end of the idle window and the extension host processes' part of that footprint, and the
 #          machine's largest memory pressure level (1 normal, 2 warning, 4 critical), compressor, swap and 1-min load
 #   quit: the quit Apple event to the launched process until every process of the tree is gone
-# Prints one TSV row per app and metric: the median and the samples.
+# Prints one TSV row per app and metric: the median and the samples in the order of the rounds, which bench-check.ts pairs.
 #
 #   FOLDER=<dir> port/tools/perf/bench
 #   The release comparison runs RSCode, VS Code, Zed, Winc and Wu from /Applications.
@@ -24,13 +26,17 @@
 #   must exec the app's binary (the process that owns its windows). A command that names $FOLDER passes its own
 #   arguments (Zed: port/tools/perf/bench-zed "$BENCH_DATA" "$FOLDER"); any other gets VS Code's appended:
 #   --disable-workspace-trust --user-data-dir <BENCH_DATA>/user-data --extensions-dir <BENCH_DATA>/extensions <FOLDER>,
-#   and SETTINGS (a JSON object) as its user settings.json. RUNS (5), IDLE_FROM (60) and IDLE_SECONDS (30) override the
+#   and SETTINGS (a JSON object) as its user settings.json. RUNS (20), LONG_RUNS (6, the least a 95% interval of a median
+#   needs), IDLE_FROM (60), IDLE_SECONDS (30), MAX_LOAD (10) and LOAD_WAIT (600 s, then it measures anyway) override the
 #   defaults. COLD=1 empties the file cache with `sudo -n purge` before every run (needs passwordless sudo for purge); by
 #   default the cache stays warm.
 set -euo pipefail
 
 source "$(dirname "$0")/../infra/gui-lock.sh"
-RUNS=${RUNS:-5}
+RUNS=${RUNS:-20}
+LONG_RUNS=${LONG_RUNS:-6}
+MAX_LOAD=${MAX_LOAD:-10}
+LOAD_WAIT=${LOAD_WAIT:-600}
 IDLE_FROM=${IDLE_FROM:-60}
 IDLE_SECONDS=${IDLE_SECONDS:-30}
 FOLDER=${FOLDER:?set FOLDER=<folder to open>}
@@ -54,6 +60,7 @@ else
     'winc="$BENCH_TOOLS_DIR/bench-winc" "$BENCH_DATA" "$FOLDER"'
     'wu="$BENCH_TOOLS_DIR/bench-wu" "$BENCH_DATA" "$FOLDER"')
 fi
+[[ -n ${SETTINGS:-} ]] || SETTINGS='{}'
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"; [[ -n ${PORT_GUI_LOCK_HELD:-} ]] || rm -rf /tmp/port-gui.lock' EXIT
 swiftc -O "$(dirname "$0")/bench-window.swift" -o "$scratch/bench-window"
@@ -88,51 +95,51 @@ is_extension_host() {
   ps -E -o command= -p "$1" | rg -q 'bootstrap-exthost|VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess'
 }
 
-# Prints "<window s> <ready s> <cpu s> <idle %> <extension host MiB> <quit s>" and the line of bench-memory watch.
+wait_for_quiet() {
+  local load waited
+  for ((waited = 0; ; waited += 5)); do
+    load=$(sysctl -n vm.loadavg | cut -d ' ' -f 2)
+    ! awk -v l="$load" -v m="$MAX_LOAD" 'BEGIN { exit !(l < m) }' || return 0
+    ((waited < LOAD_WAIT)) || break
+    sleep 5
+  done
+  echo "bench: the load is still $load after $LOAD_WAIT s, measuring anyway" >&2
+}
+
+# Prints "<window s> <ready s> <cpu s> <idle %> <extension host MiB> <quit s>" and the line of bench-memory watch; a run
+# that is not long prints "-" for what it did not measure.
 measure_once() {
-  local command=$1 dir=$2 start pid sampler shown ready cpu before after memory p mib exthost=0 pids quit_start quit
+  local command=$1 dir=$2 long=$3 start shown ready cpu memory p mib exthost=0 pids quit_start quit
+  wait_for_quiet
   [[ -z ${COLD:-} ]] || sudo -n purge
   start=$(now)
   [[ $command == *'$FOLDER'* ]] ||
     command+=' --disable-workspace-trust --user-data-dir "$BENCH_DATA/user-data" --extensions-dir "$BENCH_DATA/extensions" "$FOLDER"'
   BENCH_DATA=$dir FOLDER=$FOLDER bash -c "exec $command" >/dev/null 2>&1 &
   pid=$!
-  "$scratch/bench-memory" watch "$pid" > "$dir/memory" &
+  "$scratch/bench-memory" watch "$pid" "$dir/cpu" > "$dir/memory" &
   sampler=$!
+  # Ctrl-C ends this subshell but not the app: a background job ignores SIGINT.
+  # shellcheck disable=SC2046 # one argument for each process
+  trap 'kill -9 "$sampler" $(descendant_pids "$pid") 2>/dev/null || true' EXIT
   if ! shown=$("$scratch/bench-window" wait "$pid" 60); then
     echo "bench: $command showed no window in 60 s" >&2
-    kill -9 $sampler $(descendant_pids "$pid") 2>/dev/null || true
     return 1
   fi
-  ready=
-  local sample_start quiet_start= quiet_samples=0
-  after=$(tree_cpu "$pid")
-  until [[ -n $ready ]]; do
-    before=$after
-    sample_start=$(now)
-    sleep 0.5
-    after=$(tree_cpu "$pid")
-    if awk -v a="$after" -v b="$before" 'BEGIN { exit !(a - b < 0.05) }'; then
-      if ((quiet_samples == 0)); then
-        quiet_start=$sample_start
-        cpu=$before
-      fi
-      quiet_samples=$((quiet_samples + 1))
-      ((quiet_samples < 4)) || ready=$quiet_start
-    else
-      quiet_samples=0
-    fi
-    if [[ -z $ready ]] && awk -v t="$sample_start" -v s="$start" 'BEGIN { exit !(t - s > 180) }'; then
+  until read -r ready cpu < <("$scratch/bench-memory" ready "$dir/cpu" "$shown"); do
+    if awk -v t="$(now)" -v s="$start" 'BEGIN { exit !(t - s > 180) }'; then
       echo "bench: CPU of $command did not settle in 180 s" >&2
-      kill -9 $sampler $(descendant_pids "$pid") 2>/dev/null || true
       return 1
     fi
+    sleep 0.2
   done
-  local idle idle_start
-  sleep "$(awk -v s="$start" -v n="$(now)" -v f="$IDLE_FROM" 'BEGIN { d = s + f - n; print (d > 0 ? d : 0) }')"
-  idle_start=$(tree_cpu "$pid")
-  sleep "$IDLE_SECONDS"
-  idle=$(awk -v a="$(tree_cpu "$pid")" -v b="$idle_start" -v s="$IDLE_SECONDS" 'BEGIN { printf "%.1f", (a - b) / s * 100 }')
+  local idle=- idle_start
+  if ((long)); then
+    sleep "$(awk -v s="$start" -v n="$(now)" -v f="$IDLE_FROM" 'BEGIN { d = s + f - n; print (d > 0 ? d : 0) }')"
+    idle_start=$(tree_cpu "$pid")
+    sleep "$IDLE_SECONDS"
+    idle=$(awk -v a="$(tree_cpu "$pid")" -v b="$idle_start" -v s="$IDLE_SECONDS" 'BEGIN { printf "%.1f", (a - b) / s * 100 }')
+  fi
   kill -TERM "$sampler"
   wait "$sampler"
   memory=$(head -1 "$dir/memory")
@@ -161,8 +168,11 @@ measure_once() {
     return 1
   fi
   wait "$pid" 2>/dev/null || true
+  trap - EXIT
+  # The memory of a run that quit at ready has no 90 s behind it: only its load is kept.
+  ((long)) || { exthost=- quit=- memory="- - - - - - - - - ${memory##* }"; }
   awk -v w="$shown" -v r="$ready" -v s="$start" -v c="$cpu" -v i="$idle" -v x="$exthost" -v q="$quit" -v m="$memory" \
-    'BEGIN { printf "%.2f %.2f %.2f %s %d %s %s\n", w - s, r - s, c, i, x, q, m }'
+    'BEGIN { printf "%.2f %.2f %.2f %s %s %s %s\n", w - s, r - s, c, i, x, q, m }'
 }
 
 median() {
@@ -176,16 +186,17 @@ n=${#metrics[@]}
 samples=()
 for i in "${!apps[@]}"; do
   mkdir -p "$scratch/$i/user-data/User" "$scratch/$i/extensions"
-  echo "${SETTINGS:-{\}}" > "$scratch/$i/user-data/User/settings.json"
+  echo "$SETTINGS" > "$scratch/$i/user-data/User/settings.json"
 done
 for ((run = 0; run <= RUNS; run++)); do
-  for i in "${!apps[@]}"; do
+  for i in $(printf '%s\n' "${!apps[@]}" | sort -R); do
     echo "run $run/$RUNS (0 is the warm-up): ${apps[$i]%%=*}" >&2
-    result=$(measure_once "${apps[$i]#*=}" "$scratch/$i")
+    result=$(measure_once "${apps[$i]#*=}" "$scratch/$i" "$((run <= LONG_RUNS))")
     read -r -a values <<< "$result"
     echo "  ${values[*]}" >&2
     ((run > 0)) || continue
     for m in "${!metrics[@]}"; do
+      [[ ${values[$m]} != - ]] || continue
       samples[i * n + m]="${samples[i * n + m]:-}${values[$m]} "
     done
   done
@@ -195,6 +206,6 @@ printf 'app\tmetric\tmedian\tsamples\n'
 for i in "${!apps[@]}"; do
   for m in "${!metrics[@]}"; do
     # shellcheck disable=SC2086
-    printf '%s\t%s\t%s\t%s\n' "${apps[$i]%%=*}" "${metrics[$m]}" "$(median ${samples[i * n + m]})" "${samples[i * n + m]}"
+    printf '%s\t%s\t%s\t%s\n' "${apps[$i]%%=*}" "${metrics[$m]}" "$(median ${samples[i * n + m]:-})" "${samples[i * n + m]:-}"
   done
 done

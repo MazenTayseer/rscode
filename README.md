@@ -59,11 +59,10 @@ The [ledger](port/ledger.md) tracks 442 parts and 241 milestone tasks. 1 work it
 Each part counts once, even when several issues describe its gaps.
 
 - `workbench/contrib/webview` · 9 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366)
-- `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
-- `workbench/parts/editor` · 3 gaps · [#601](https://github.com/rokartur/rscode/issues/601)
+- `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
 - `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
-- `workbench/contrib/scm` · 2 gaps
 - `workbench/contrib/terminal` · 2 gaps · [#897](https://github.com/rokartur/rscode/issues/897)
+- `workbench/parts/editor` · 2 gaps · [#601](https://github.com/rokartur/rscode/issues/601)
 - `workbench/parts/titlebar` · 2 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
 - `workbench/services/views` · 2 gaps · [#464](https://github.com/rokartur/rscode/issues/464), [#634](https://github.com/rokartur/rscode/issues/634)
 - `extension/typescript-language-features` · 1 gap · [#422](https://github.com/rokartur/rscode/issues/422)
@@ -75,6 +74,7 @@ Each part counts once, even when several issues describe its gaps.
 - `platform/window` · 1 gap · [#393](https://github.com/rokartur/rscode/issues/393)
 - `seam/bun-runtime` · 1 gap · [#226](https://github.com/rokartur/rscode/issues/226)
 - `workbench/contrib/markers` · 1 gap · [#451](https://github.com/rokartur/rscode/issues/451)
+- `workbench/contrib/scm` · 1 gap
 - `workbench/contrib/testing` · 1 gap · [#466](https://github.com/rokartur/rscode/issues/466)
 - `workbench/parts/views` · 1 gap · [#452](https://github.com/rokartur/rscode/issues/452)
 - `workbench/services/contextmenu` · 1 gap · [#716](https://github.com/rokartur/rscode/issues/716)
@@ -113,30 +113,30 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 ## Translation
 
 <!-- translation:start -->
-![RSCode checks the language pack at 7233 of 7739 detected UI sites.](port/assets/translation.svg)
+![RSCode checks the language pack at 7236 of 7741 detected UI sites.](port/assets/translation.svg)
 
-A command in the palette and the same command in a menu count separately. Of 5623 distinct English messages, 5439 have at least one lookup. A pack entry can keep the English wording.
+A command in the palette and the same command in a menu count separately. Of 5624 distinct English messages, 5441 have at least one lookup. A pack entry can keep the English wording.
 
 <details><summary>Language packs and counting method</summary>
 
-The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.151.0. It skips extension text and parts marked removed or inapplicable. It flags 506 possible missing lookups and excludes 2158 unmatched strings pending review. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
+The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.151.0. It skips extension text and parts marked removed or inapplicable. It flags 505 possible missing lookups and excludes 2167 unmatched strings pending review. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
 
-- 中文(繁體) (`zh-tw`, v1.148.0) · 7141 of 7233 sites
-- 中文(简体) (`zh-cn`, v1.148.0) · 7141 of 7233 sites
-- 日本語 (`ja`, v1.148.0) · 7141 of 7233 sites
-- 한국어 (`ko`, v1.148.0) · 7141 of 7233 sites
-- Deutsch (`de`, v1.148.0) · 7141 of 7233 sites
-- français (`fr`, v1.148.0) · 7141 of 7233 sites
-- español (`es`, v1.148.0) · 7141 of 7233 sites
-- русский (`ru`, v1.148.0) · 7141 of 7233 sites
-- italiano (`it`, v1.148.0) · 7141 of 7233 sites
-- português (Brasil) (`pt-br`, v1.148.0) · 7141 of 7233 sites
-- Türkçe (`tr`, v1.148.0) · 7141 of 7233 sites
-- čeština (`cs`, v1.148.0) · 7141 of 7233 sites
-- polski (`pl`, v1.148.0) · 7141 of 7233 sites
-- Bahasa Indonesia (`id`, v1.0.0) · 7233 of 7233 sites
-- norsk bokmål (`nb`, v1.0.0) · 7233 of 7233 sites
-- Tiếng Việt (`vi`, v1.0.0) · 7233 of 7233 sites
+- 中文(繁體) (`zh-tw`, v1.148.0) · 7144 of 7236 sites
+- 中文(简体) (`zh-cn`, v1.148.0) · 7144 of 7236 sites
+- 日本語 (`ja`, v1.148.0) · 7144 of 7236 sites
+- 한국어 (`ko`, v1.148.0) · 7144 of 7236 sites
+- Deutsch (`de`, v1.148.0) · 7144 of 7236 sites
+- français (`fr`, v1.148.0) · 7144 of 7236 sites
+- español (`es`, v1.148.0) · 7144 of 7236 sites
+- русский (`ru`, v1.148.0) · 7144 of 7236 sites
+- italiano (`it`, v1.148.0) · 7144 of 7236 sites
+- português (Brasil) (`pt-br`, v1.148.0) · 7144 of 7236 sites
+- Türkçe (`tr`, v1.148.0) · 7144 of 7236 sites
+- čeština (`cs`, v1.148.0) · 7144 of 7236 sites
+- polski (`pl`, v1.148.0) · 7144 of 7236 sites
+- Bahasa Indonesia (`id`, v1.0.0) · 7235 of 7236 sites
+- norsk bokmål (`nb`, v1.0.0) · 7236 of 7236 sites
+- Tiếng Việt (`vi`, v1.0.0) · 7236 of 7236 sites
 
 </details>
 <!-- translation:end -->

@@ -423,6 +423,63 @@ fn the_scm_input_scrolls_with_the_wheel(cx: &mut TestAppContext) {
     assert!(offsets(cx).1 < list_top, "the enclosing list scrolls when the box reaches the bottom");
 }
 
+/// scmViewPane.ts `InputRenderer` gives each repository its own input editor, so another repository's input takes the
+/// wheel too, and yields it to the list at its bounds (`alwaysConsumeMouseWheel: false`), without the focus moving.
+#[gpui::test]
+fn another_repositorys_scm_input_scrolls_with_the_wheel(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+
+    let (workbench, _receiver, cx) = workbench_in("scm-input-preview-wheel", cx);
+    cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_user_setting("scm.inputMaxLineCount", json!(3));
+        for args in [register(0, "/w/alpha"), register(1, "/w/beta")] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &args, window, cx));
+        }
+        let resources: Vec<_> = (1..=40)
+            .map(|handle| json!([handle, { "scheme": "file", "path": format!("/w/beta/{handle}.txt") }, [null, null], "Modified", false, false, "", null, null, null]))
+            .collect();
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(1), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, resources]]]])], window, cx));
+        drop(workbench.handle_scm_request("$setInputBoxValue", &[json!(1), json!("one\ntwo\nthree\nfour\nfive\nsix")], window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.focus_scm_repository(Some(0));
+        cx.notify();
+    });
+    let line_height = workbench.read_with(cx, |workbench, _| workbench.scm_input_line_height());
+    let offsets = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let field = cx.debug_bounds("scm-input-field-1").unwrap();
+        let rows = cx.debug_bounds("scm-input-preview-1").unwrap();
+        (f32::from(rows.top() - field.top()), workbench.read_with(cx, |workbench, _| workbench.scrollable_handle("scm-list").offset().y))
+    };
+    let wheel = |cx: &mut VisualTestContext, lines| {
+        let position = cx.debug_bounds("scm-input-field-1").unwrap().center();
+        cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Lines(point(0., lines)), ..Default::default() });
+    };
+
+    let (top, list_top) = offsets(cx);
+    assert_eq!(top, 3., "the first line starts below the border and the 2px padding");
+    wheel(cx, -10.);
+    assert_eq!(offsets(cx), (3. - 3. * line_height, list_top), "the last three of the six lines show, the list stays");
+    wheel(cx, -1.);
+    let (bottom, scrolled) = offsets(cx);
+    assert_eq!(bottom, 3. - 3. * line_height);
+    assert!(scrolled < list_top, "the list scrolls when the input is at its end");
+    wheel(cx, 10.);
+    assert_eq!(offsets(cx), (3., scrolled), "the input scrolls back before the list does");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.scm.focused), Some(0));
+
+    // A shorter message has nothing to scroll.
+    wheel(cx, -10.);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$setInputBoxValue", &[json!(1), json!("one\ntwo")], window, cx));
+        cx.notify();
+    });
+    assert_eq!(offsets(cx).0, 3.);
+}
+
 /// scmInput.ts: the input editor draws its first line, caret and placeholder at its 2px top padding however tall
 /// `scm.inputMinLineCount` makes it, so Enter adds a line below without moving them, and its glyphs take
 /// `scm.inputFontSize` with the line height (review of #763).

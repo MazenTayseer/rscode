@@ -53,6 +53,7 @@ fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a.clone(), b.clone(), json!("DIFF")], window, cx)));
     cx.run_until_parked();
 
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.visible_editor_ids()), ["workbench.editors.textDiffEditor"]);
     let (names, active, changes) = workbench.read_with(cx, |workbench, _| {
         let names: Vec<String> = workbench.editors.editors.iter().map(|editor| workbench.editor_name(editor)).collect();
         let active = workbench.editors.active().unwrap().document().name();
@@ -241,6 +242,41 @@ fn hide_unchanged_regions_collapses_both_sides(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("diffEditor.toggleCollapseUnchangedRegions", Vec::new(), window, cx)));
     cx.run_until_parked();
     assert_eq!(state(&workbench, cx), (vec![], 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// rscode#1558: a reload from disk is one edit over all the lines between its first and last change, which collapses the
+/// regions inside it. The diff shows the new text and hides its unchanged lines.
+#[gpui::test]
+fn a_reload_from_disk_keeps_the_unchanged_regions_apart(cx: &mut TestAppContext) {
+    use files::watcher::{Change, ChangeType};
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-unchanged-reload", cx);
+    let text = |changed: &[usize], deleted: usize| {
+        let line = |line: usize| if changed.contains(&line) { format!("line {line} x\n") } else { format!("line {line}\n") };
+        (1..=100).filter(|&number| number != deleted).map(line).collect::<String>()
+    };
+    let (left, file) = (dir.join("a.txt"), dir.join("b.txt"));
+    std::fs::write(&left, text(&[], 0)).unwrap();
+    std::fs::write(&file, text(&[46, 84, 94], 0)).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("diffEditor.hideUnchangedRegions.enabled", json!(true));
+        drop(workbench.execute_command("_workbench.diff", vec![file_uri(&left), file_uri(&file)], window, cx));
+    });
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let diff = workbench.editors.active_diff().unwrap().diff.as_ref().unwrap();
+            let changes: Vec<String> = diff.diff.changes.iter().map(|change| format!("{}->{}", change.original, change.modified)).collect();
+            (changes, workbench.editors.active().unwrap().folding.hidden().to_vec())
+        })
+    };
+    assert_eq!(state(cx), (vec!["[46,47)->[46,47)".into(), "[84,85)->[84,85)".into(), "[94,95)->[94,95)".into()], vec![0..42, 49..80, 87..90, 97..101]));
+
+    std::fs::write(&file, text(&[46, 84, 92, 94], 40)).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Updated }], cx));
+    cx.run_until_parked();
+    let changes = ["[40,41)->[40,40)", "[46,47)->[45,46)", "[84,85)->[83,84)", "[92,93)->[91,92)", "[94,95)->[93,94)"].map(String::from).to_vec();
+    assert_eq!(state(cx), (changes, vec![0..36, 48..79, 96..100]));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -726,5 +762,143 @@ fn side_by_side_diff_horizontal_scroll_does_not_snap_back_on_shorter_original(cx
     });
     assert_eq!((orig_scroll.left, mod_scroll.left), (0., 50.));
 
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// diffEditorSash.ts `DiffEditorSash`: a drag moves the split, which stays 100px from either end, and a double click
+/// gives back the default. The original side's 100px include the gutter, as in diffEditorWidget.ts. The split is the
+/// group's diff widget's, so the group's next diff keeps it and another group's has its own. gutterFeature.ts puts a
+/// second sash at the gutter's left edge.
+#[gpui::test]
+fn the_sash_resizes_the_sides_of_a_side_by_side_diff(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-split-sash", cx);
+    std::fs::write(dir.join("c.txt"), "one\nthree").unwrap();
+    let set = |key: &str, value: Value, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived(key, Some(&value)).unwrap());
+    };
+    set("diffEditor.useInlineViewWhenSpaceIsLimited", json!(false), cx);
+    let draw = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    };
+    let compare = |modified: &str, cx: &mut VisualTestContext| {
+        let args = vec![file_uri(&dir.join("a.txt")), file_uri(&dir.join(modified))];
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", args, window, cx)));
+        draw(cx);
+    };
+    compare("b.txt", cx);
+    let sash = |name: &str, group: u32, cx: &mut VisualTestContext| cx.debug_bounds(format!("{name}-{group}").leak()).unwrap_or_else(|| panic!("{name} of group {group} draws")).center();
+    let near = |left: f32, right: f32| assert!((left - right).abs() <= 1., "{left} is not {right}");
+    // The left edge of the modified side, in the diff editor's width without its overview ruler. The sides draw up to
+    // the sashes.
+    let split = |cx: &mut VisualTestContext| {
+        let (split, group, original, modified) = workbench.read_with(cx, |workbench, _| {
+            let input = workbench.editors.active_diff().unwrap();
+            assert!(workbench.diff_gutter_width(input) > 0., "a writable modified side has the revert gutter");
+            let modified = workbench.editors.diff_modified(input).unwrap().model_id;
+            (workbench.diff_split(input), workbench.editors.id, input.original_editor.as_ref().unwrap().model_id, modified)
+        });
+        let area = |id, cx: &mut VisualTestContext| cx.debug_bounds(format!("text-area-{id}").leak()).expect("the side draws as a code editor");
+        near(area(original, cx).right().into(), sash("diff-gutter-sash", group, cx).x.into());
+        // The modified side's border is left of its code editor.
+        near(area(modified, cx).left().into(), f32::from(sash("diff-split-sash", group, cx).x) + 1.);
+        (split.left, split.width)
+    };
+    let drag = |name: &str, group: u32, delta: f32, cx: &mut VisualTestContext| {
+        let from = sash(name, group, cx);
+        let to = from + point(px(delta), px(0.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        // Released, the sash no longer follows the pointer.
+        cx.simulate_mouse_move(from, None, Modifiers::none());
+        draw(cx);
+    };
+    let group = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+    let (half, width) = split(cx);
+    near(half, width / 2.);
+
+    drag("diff-split-sash", group, -80., cx);
+    near(split(cx).0, half - 80.);
+    drag("diff-gutter-sash", group, 30., cx);
+    near(split(cx).0, half - 50.);
+    compare("c.txt", cx);
+    near(split(cx).0, half - 50.);
+    drag("diff-split-sash", group, -width, cx);
+    near(split(cx).0, 100.);
+    drag("diff-split-sash", group, width, cx);
+    near(split(cx).0, width - 100.);
+
+    for name in ["diff-split-sash", "diff-gutter-sash"] {
+        drag("diff-split-sash", group, -40., cx);
+        assert!((split(cx).0 - half).abs() > 1.);
+        let position = sash(name, group, cx);
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::none(), click_count, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::none(), click_count });
+        }
+        draw(cx);
+        near(split(cx).0, half);
+    }
+
+    // The editor changes its width during the drag: the sash stays at the pointer.
+    let (from, size) = (sash("diff-split-sash", group, cx), cx.update(|window, _| window.viewport_size()));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_resize(gpui::size(size.width - px(200.), size.height));
+    draw(cx);
+    let to = from + point(px(-60.), px(0.));
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    draw(cx);
+    assert!(split(cx).1 < width);
+    near(split(cx).0, half - 60.);
+    cx.simulate_resize(size);
+    draw(cx);
+
+    // Each group's diff has a split of its own, also while the group is not the active one.
+    drag("diff-split-sash", group, -60., cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
+    draw(cx);
+    let other = workbench.read_with(cx, |workbench, _| workbench.editors.id);
+    assert_ne!(other, group);
+    let (other_split, other_width) = split(cx);
+    near(other_split, crate::diff_editor::sash_left(None, other_width));
+    let focus = |group: u32, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.focus_group(group, window, cx));
+        draw(cx);
+    };
+    focus(group, cx);
+    let group_split = split(cx).0;
+    focus(other, cx);
+    drag("diff-split-sash", group, 20., cx);
+    focus(group, cx);
+    near(split(cx).0, group_split + 20.);
+    focus(other, cx);
+    near(split(cx).0, other_split);
+
+    // The sash goes away under the pointer. A release it does not see ends the drag too, at the next move without the
+    // button or at the next press.
+    let from = sash("diff-split-sash", other, cx);
+    let to = from + point(px(30.), px(0.));
+    for press in [false, true] {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        set("diffEditor.renderSideBySide", json!(false), cx);
+        draw(cx);
+        assert!(cx.debug_bounds(format!("diff-split-sash-{other}").leak()).is_none(), "inline has no sash");
+        cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::none());
+        set("diffEditor.renderSideBySide", json!(true), cx);
+        draw(cx);
+        if press {
+            cx.simulate_mouse_down(to, MouseButton::Left, Modifiers::none());
+        }
+        cx.simulate_mouse_move(to + point(px(30.), px(0.)), press.then_some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        near(split(cx).0, other_split);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

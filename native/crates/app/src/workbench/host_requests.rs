@@ -481,12 +481,18 @@ impl Workbench {
             return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));
         }
         self.marked_text = None;
+        // editorOptions.ts applyTextEditorOptions: `selectionSource ?? TextEditorSelectionSource.NAVIGATION`.
+        let source = options["selectionSource"].as_str().unwrap_or("code.navigation");
+        let (mut moved, mut scrolled, mut at_start) = (false, false, true);
         if !options["selection"].is_null() {
             let viewport = self.editors.viewport;
             let editor = self.editors.active_mut().expect("just shown");
             let (start, end) = selection_range(editor, &options["selection"]);
+            let before = (editor.selections.clone(), editor.scroll);
             editor.move_to(start, false);
             editor.move_to(end, true);
+            moved = editor.selections != before.0;
+            at_start = end == Position::new(0, 0);
             // editorOptions.ts applyTextEditorOptions: `TextEditorSelectionRevealType`, the center without one.
             let reveal = match options["selectionRevealType"].as_u64() {
                 Some(1) => VerticalReveal::CenterIfOutsideViewport,
@@ -495,11 +501,24 @@ impl Workbench {
                 _ => VerticalReveal::Center,
             };
             editor.reveal_range(start, end, reveal, viewport);
+            scrolled = editor.scroll != before.1;
         }
         if options["preserveFocus"] != json!(true) {
             window.focus(&self.editor_focus, cx);
         }
+        // historyService.ts hears the selection before the active editor changes, so a jump records its origin. The
+        // cursor of another file moves from its start (textFileEditor.ts `setInput`), also when it was there before.
+        if moved || !at_start && self.navigation_editor_changed() {
+            self.record_opened_selection(crate::navigation::Reason::of_source(source));
+        }
         self.editors_changed(cx);
+        if moved {
+            // The host and the editor's listeners hear the move once `editors_changed` told them the editor.
+            self.cursor_position_changed(Cursor { moved, source, reveal: Reveal::Nothing }, cx);
+        }
+        if scrolled {
+            self.editor_scrolled(cx);
+        }
         Ok(json!(snapshot_id(self.editors.active().expect("just shown"))))
     }
 

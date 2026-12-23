@@ -240,6 +240,11 @@ pub fn untildify(path: &str, home: &str) -> String {
 
 /// `matchFilenameCasing`: the file name as the folder lists it, since macOS paths ignore case.
 pub fn match_filename_casing(path: &Path) -> PathBuf {
+    // On Linux the disk provider advertises PathCaseSensitive. The file already passed is_file(),
+    // so a case-insensitive directory lookup can only send us to the wrong sibling.
+    if cfg!(target_os = "linux") {
+        return path.to_path_buf();
+    }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return path.to_path_buf() };
     let name = name.to_string_lossy().to_lowercase();
     let listed = std::fs::read_dir(parent).ok().and_then(|entries| entries.flatten().find(|entry| entry.file_name().to_string_lossy().to_lowercase() == name));

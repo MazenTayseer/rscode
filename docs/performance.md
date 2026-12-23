@@ -27,7 +27,7 @@ The release benchmark compares RSCode with VS Code, Zed, Winc and Wu. VS Code 1.
 | RSS at 90 s (`rss_mib`) | 326 MiB | 10% | 1375 MiB |
 | Of that, the extension host (`exthost_mib`) | 78 MiB | 10% | 113 MiB |
 
-The margins come from the spread of the samples in `port/results/project/benchmark.md`. Times vary with the load of the machine, memory does not. The time budgets come from the run against VS Code 1.148.0 (7f83fce8753, a load of 22 to 62, in the git history of `port/results/project/benchmark.md`), so a quiet machine has room under them; its times stay, as the later runs at a load of 7 to 24 gave no lower result. The memory budgets are the highest median of the four runs of the same code on 2026-12-11 (`port/results/project/benchmark.md` and `port/notes.md` "Zed gate, peak memory"): the medians moved between runs by more than the 10% margin (peak footprint 199 to 228 MiB, footprint at 90 s 176 to 207, RSS at 90 s 270 to 326, bimodal by about 130 MiB within a run), so the lowest median as the budget would fail the others.
+The margins come from the spread of the samples in `port/results/project/benchmark.md`. Times vary with the load of the machine, memory does not. The time budgets come from the run against VS Code 1.148.0 (7f83fce8753, a load of 22 to 62, in the git history of `port/results/project/benchmark.md`), so a quiet machine has room under them; its times stay, as the later runs at a load of 7 to 24 gave no lower result. The memory budgets are the highest median of the four runs of the same code on 2026-12-11 (`port/results/project/benchmark.md` and `port/notes.md` "Zed gate, peak memory"): the medians moved between runs by more than the 10% margin (peak footprint 199 to 228 MiB, footprint at 90 s 176 to 207, RSS at 90 s 270 to 326, bimodal by about 130 MiB within a run), so the lowest median as the budget would fail the others. `cpu_s` now also counts the processes that exited before ready (rscode#1661), and its budget comes from runs that did not, so it is stricter than it reads until rscode#1663 measures it again.
 
 ### Frame times, measured inside tests
 
@@ -51,7 +51,7 @@ Terminal throughput, time to open a large file and search time have no number an
 
 Zed is installed on the Studio (`/Applications/Zed.app`), and `port/tools/perf/bench` runs it with its own arguments through `port/tools/perf/bench-zed`. The first run, with the numbers, the definitions for Zed and the command, is in `port/notes.md` ("Benchmarks", Zed comparison). The latest run (`port/notes.md`, "Zed gate, peak memory") is ahead of Zed or within the margin on every metric but RSS at 90 s (326 against 271 MiB): the extension host is a second process (bun, about 135 MiB RSS) that Zed does not have. Artur, 2026-12-11: `against.zed.rss_mib` is 1.2 for that process, so RSS at 90 s may be up to 1.2 times Zed's. The run of 2026-12-11 with Zed 1.32.0 (`port/results/project/benchmark.md`) is ahead on every metric but RSS at 90 s (270 against 143 MiB at the medians), which is bimodal in both apps (RSCode 128 to 320, Zed 141 to 270), so its medians fall on either side.
 
-`bun port/tools/perf/bench-check.ts <run.tsv> rscode zed` fails where the port is behind Zed in one run. The `against` object of `port/budgets.json` holds a ratio per reference and metric for a difference that is a decision. Frame times need a second method, because the headless tests of the port do not run Zed: the same scroll input in both windows and a sample of the main thread of each.
+`bun port/tools/perf/bench-check.ts <run.tsv> rscode zed` fails where the port is behind Zed in one run. It subtracts the two apps round by round, because the apps of one round share the machine's load, and takes the exact 95% interval of the median difference: `AHEAD` or `BEHIND` when the whole interval is on one side of 0, `UNCLEAR` when the run cannot tell. `UNCLEAR` is no win: run more rounds before a claim. The interval needs 6 rounds of each app. The `against` object of `port/budgets.json` holds a ratio per reference and metric for a difference that is a decision. Frame times need a second method, because the headless tests of the port do not run Zed: the same scroll input in both windows and a sample of the main thread of each.
 
 ### Run the release comparison
 
@@ -61,7 +61,7 @@ On the macOS benchmark machine, install the five packaged apps in `/Applications
 FOLDER="$(cd upstream && pwd)" port/tools/perf/bench > run.tsv
 ```
 
-The runner opens the same folder in each editor, warms up each profile once, then alternates the five editors for five measured rounds. Record the app versions with the samples. In the release table, use a dash for the extension host footprint in Zed, Winc and Wu. The sampler identifies only the VS Code and RSCode extension hosts.
+The runner opens the same folder in each editor, warms up each profile once, then runs 20 measured rounds, each with the five editors in a random order. Record the app versions with the samples. In the release table, use a dash for the extension host footprint in Zed, Winc and Wu. The sampler identifies only the VS Code and RSCode extension hosts.
 
 ## Rules for hot paths
 
@@ -104,9 +104,9 @@ Measure a release build. The debug profile builds the port's crates without opti
 - Frame times without a window: the ignored tests of [Budgets](#frame-times-measured-inside-tests), with `cargo gc test --release -p app -- --ignored <name> --nocapture`. They draw a real workbench without a GPU.
 - A benchmark of one GPUI path with Criterion: the skill in `.agents/skills/gpui-bench` has the rules. The main one: no `test-support` feature in a benchmark, or it measures test code.
 - Where the time goes: `sample <pid>` or Instruments (Time Profiler, `xctrace record --template 'Time Profiler'`) on the release app. For "who caused this draw", add `#[track_caller]` logging to `notify` for the run.
-- Startup phases: `Developer: Startup Performance` in the app shows the `code/...` marks of `app/src/perf.rs`.
+- Startup phases: `Developer: Startup Performance` in the app shows the `code/...` marks of `app/src/perf.rs`. To collect them over many starts, `--prof-duration-markers <from>-<to> --prof-duration-markers-file <file>` appends one line per start and quits (`app/src/workbench/startup_timings.rs`). VS Code takes the same flags, so one script compares both apps on the same marks.
 
-The machine is shared, and its load changes a time by about 30%. Check the load before a timing run. `port/tools/perf/bench-check.ts` prints a note when the load of the run was over 10: a time over its budget is then no result, and the run must be done again. A memory number is a result at any load.
+The machine is shared, and its load changes a time by about 30%. `port/tools/perf/bench` waits up to 10 minutes before each start for a 1-minute load under 10, runs the apps of a round in random order and starts each app 20 times, the first 6 of them for the 90 s of idle and memory. Check the load yourself before any other timing run. `port/tools/perf/bench-check.ts` prints a note when the load of the run was over 10: a time over its budget is then no result, and the run must be done again. A memory number is a result at any load.
 
 ## The gates
 

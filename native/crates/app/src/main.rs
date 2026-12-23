@@ -563,7 +563,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         // Once per platform window, not per workbench: the callback has no entity to end with, and a window that
         // loads another workbench (`load_in_window`) keeps it.
         workbench::title_bar_style::refresh_on_decorations_change(window);
-        cx.new(|cx| build_workbench(prepared, window, cx))
+        cx.new(|cx| {
+            let workbench = build_workbench(prepared, window, cx);
+            workbench.report_startup_timings(None, cx);
+            workbench
+        })
     }).map_err(refuse)?;
     if minimized {
         window.update(cx, |_, window, _| window.minimize_window())?;
@@ -581,7 +585,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 #[cfg(not(test))]
 pub(crate) fn load_in_window(handle: gpui::AnyWindowHandle, request: WindowRequest, activate: bool, cx: &mut App) -> anyhow::Result<()> {
     let (prepared, _) = prepare_window(request, cx)?;
-    workbench::host::replace_workbench(handle, activate, cx, |window, cx| build_workbench(prepared, window, cx))
+    workbench::host::replace_workbench(handle, activate, cx, |window, cx| {
+        let workbench = build_workbench(prepared, window, cx);
+        // A reload leaves the window where it is, another folder brings it to the front (`relaunch_with`).
+        workbench.report_startup_timings(Some(if activate { "ReopenedWindow" } else { "ReloadedWindow" }), cx);
+        workbench
+    })
 }
 
 /// A window's request with what `prepare_window` read for it: everything its workbench starts from but the platform
@@ -913,6 +922,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     workbench.menus.extend(menus::extension_menus(&extensions));
     workbench.command_icons = menus::command_icons(&extensions);
     workbench.submenu_icons = menus::submenu_icons(&extensions);
+    workbench.submenu_ids = menus::submenu_ids(&extensions);
     workbench.status_entries = main_thread_status_bar::static_entries(&extensions);
     workbench.file_icons = file_icons;
     workbench.product_icons = product_icons::settings_product_icons(&extensions, &settings.lock().unwrap());
@@ -1341,7 +1351,7 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
 #[test]
 fn a_checkout_run_scans_the_port_extensions() {
     let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
-    assert!(ids.iter().any(|id| id == "rscode.apache") && ids.iter().any(|id| id == "rscode.dotenv-intellisense"), "{ids:?}");
+    assert!(ids.iter().any(|id| id == "rscode.apache") && ids.iter().any(|id| id == "rscode.blood") && ids.iter().any(|id| id == "rscode.dotenv-intellisense"), "{ids:?}");
 }
 
 /// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.

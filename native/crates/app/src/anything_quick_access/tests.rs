@@ -80,6 +80,24 @@ fn an_absolute_path_on_a_refused_unc_host_is_not_probed() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn quick_open_keeps_files_that_differ_only_in_case_distinct() {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("quick-access-case-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let paths = [dir.join("Readme.md"), dir.join("README.md")];
+    for path in &paths {
+        std::fs::File::create_new(path).expect("case-sensitive file system with two distinct files");
+    }
+    let picks = paths.each_ref().map(|path| absolute_path_result(&prepare_query(path.to_str().unwrap()), "/home"));
+    for path in &paths {
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_dir(&dir).unwrap();
+    assert_eq!(picks, paths.map(Some));
+}
+
 fn entries(root: &str, relative: &[&str]) -> Vec<FileEntry> {
     relative.iter().map(|path| FileEntry { relative_path: path.to_string(), path: Path::new(root).join(path) }).collect()
 }

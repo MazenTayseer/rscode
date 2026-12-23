@@ -170,11 +170,11 @@ pub fn flatten_symbols(symbols: &serde_json::Value, into: &mut Vec<OutlineSymbol
 }
 
 /// `updateUnchangedRegions`: the last regions where their `unchanged` decorations (`AlwaysGrowsWhenTypingAtEdges`)
-/// went through the models' edits since the versions `seen`, their visible lines clipped, each overlapping the one
-/// before dropped (`filterWithPrevious`). The regions stay where they were when the edit log no longer reaches back.
+/// went through the models' edits since the versions `seen`, their visible lines clipped, each overlapping the last one
+/// kept dropped. `filterWithPrevious` compares with the region before, kept or not, which lets overlapping regions
+/// through (port/notes.md). The regions stay where they were when the edit log no longer reaches back.
 pub fn track(last: &[UnchangedRegion], seen: (u32, u32), original: &TextModel, modified: &TextModel) -> Vec<UnchangedRegion> {
-    let mut tracked = Vec::new();
-    let mut previous: Option<UnchangedRegion> = None;
+    let mut tracked: Vec<UnchangedRegion> = Vec::new();
     for region in last {
         let original_range = tracked_lines(region.original_range(), original, seen.0);
         let modified_range = tracked_lines(region.modified_range(), modified, seen.1);
@@ -182,9 +182,7 @@ pub fn track(last: &[UnchangedRegion], seen: (u32, u32), original: &TextModel, m
         let visible_top = region.visible_top.min(length);
         let visible_bottom = region.visible_bottom.min(length - visible_top);
         let current = UnchangedRegion { original_line: original_range.start, modified_line: modified_range.start, line_count: length, visible_top, visible_bottom };
-        let keep = previous.is_none_or(|previous| current.modified_line >= previous.modified_line + previous.line_count && current.original_line >= previous.original_line + previous.line_count);
-        previous = Some(current);
-        if keep {
+        if tracked.last().is_none_or(|kept| current.modified_line >= kept.modified_line + kept.line_count && current.original_line >= kept.original_line + kept.line_count) {
             tracked.push(current);
         }
     }

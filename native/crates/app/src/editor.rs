@@ -282,12 +282,18 @@ fn creation_indentation(lines: &[String], settings: &Settings, path: &Path, lang
     }
 }
 
-/// modelService.ts `_getEOL` and `_readModelOptions`: the language's `files.eol` when it is `\n` or `\r\n`, else LF
-/// as `auto` gives on macOS. textResourcePropertiesService.ts reads it with the resource too.
+/// modelService.ts `_getEOL` and `_readModelOptions`: the language's `files.eol` when it is `\n` or `\r\n`, else
+/// `\r\n` on Windows and `\n` on macOS/Linux for `auto`. textResourcePropertiesService.ts reads it with the resource too.
 fn default_eol(settings: &Settings, path: &Path, language_id: &str) -> &'static str {
+    default_eol_in(cfg!(windows), settings, path, language_id)
+}
+
+fn default_eol_in(windows: bool, settings: &Settings, path: &Path, language_id: &str) -> &'static str {
     let overrides = Overrides { resource: Some(path), override_identifier: Some(language_id) };
-    match settings.get_value(Some("files.eol"), &overrides) {
-        Some(eol) if eol == "\r\n" => "\r\n",
+    match settings.get_value(Some("files.eol"), &overrides).as_ref().and_then(serde_json::Value::as_str) {
+        Some("\r\n") => "\r\n",
+        Some("\n") => "\n",
+        _ if windows => "\r\n",
         _ => "\n",
     }
 }
@@ -1017,6 +1023,7 @@ pub struct GroupState {
     pub viewport: Viewport,
     unicode_banner_closed: bool,
     diff_part_width: Rc<Cell<f32>>,
+    diff_split_ratio: Rc<Cell<Option<f32>>>,
 }
 
 impl GroupState {
@@ -1097,6 +1104,8 @@ pub struct EditorGroup {
     pub viewport: Viewport,
     /// The width of the group's diff or multi diff editor, as last laid out.
     pub diff_part_width: Rc<Cell<f32>>,
+    /// diffEditorSash.ts `SashLayout.sashRatio` of the group's diff editor: the split the user dragged it to.
+    pub diff_split_ratio: Rc<Cell<Option<f32>>>,
     /// A line to center once the code editor has its first size: a diff opened before any editor showed (`revealFirstDiff`).
     pub reveal_after_layout: Option<Position>,
     /// unicodeHighlighter.ts `_bannerClosed`: the banner was closed for the model the code editor shows.
@@ -1583,7 +1592,7 @@ impl EditorGroup {
     pub fn add_side_group(&mut self, entry: u32) -> u32 {
         self.next_group_id += 1;
         let id = self.next_group_id;
-        self.other_groups.push(GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default() });
+        self.other_groups.push(GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default(), diff_split_ratio: Rc::default() });
         self.side_by_sides.insert(entry, id);
         id
     }
@@ -1635,6 +1644,7 @@ impl EditorGroup {
         std::mem::swap(&mut self.viewport, &mut group.viewport);
         std::mem::swap(&mut self.unicode_banner_closed, &mut group.unicode_banner_closed);
         std::mem::swap(&mut self.diff_part_width, &mut group.diff_part_width);
+        std::mem::swap(&mut self.diff_split_ratio, &mut group.diff_split_ratio);
         self.other_groups.push(group);
         self.group_mru.retain(|group| *group != id);
         self.group_mru.insert(0, previous);
@@ -1656,7 +1666,7 @@ impl EditorGroup {
     /// A group outside the grid (the panel's or the modal part's), made on first use.
     pub fn ensure_detached_group(&mut self, id: u32) {
         if self.id != id && self.group(id).is_none() {
-            self.other_groups.push(GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default() });
+            self.other_groups.push(GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default(), diff_split_ratio: Rc::default() });
         }
     }
 
@@ -1665,7 +1675,7 @@ impl EditorGroup {
     pub fn add_group(&mut self, copy_active: bool) -> u32 {
         self.next_group_id += 1;
         let id = self.next_group_id;
-        let mut group = GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default() };
+        let mut group = GroupState { id, editors: Vec::new(), recent: Vec::new(), viewport: self.viewport, unicode_banner_closed: false, diff_part_width: Rc::default(), diff_split_ratio: Rc::default() };
         if let Some(mut copy) = copy_active.then(|| self.copy_active()).flatten() {
             let source = self.active_tab().expect("copied from the active tab").model_id;
             self.copy_side_by_side(source, copy.model_id);
@@ -1947,6 +1957,20 @@ impl EditorGroup {
         for tab in tabs {
             self.activation_order += 1;
             tab.last_active = self.activation_order;
+        }
+    }
+
+    /// Records `index` in `group_id` as the next most recently active editor without changing focus.
+    pub fn mark_editor_recent(&mut self, group_id: u32, index: usize) {
+        self.activation_order += 1;
+        let order = self.activation_order;
+        let editors = match self.other_groups.iter_mut().find(|group| group.id == group_id) {
+            Some(group) => &mut group.editors,
+            None if self.id == group_id => &mut self.editors,
+            None => return,
+        };
+        if let Some(editor) = editors.get_mut(index) {
+            editor.last_active = order;
         }
     }
 
@@ -2532,5 +2556,19 @@ mod tests {
         let editor = group.active_mut().unwrap();
         editor.move_to(Position::new(0, 4), false);
         assert_eq!(editor.highlights, [(0, 4..6), (0, 9..11)]);
+    }
+
+    #[test]
+    fn default_eol_uses_crlf_for_auto_on_windows_and_lf_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("code-gpui-eol-auto-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "files.eol": "auto", "[lf_lang]": { "files.eol": "\n" }, "[crlf_lang]": { "files.eol": "\r\n" } }"#).unwrap();
+        let settings = Settings::load(config::registry::Registry::core(), dir.join("User"), None);
+        let path = Path::new("Untitled-1");
+        assert_eq!(default_eol_in(true, &settings, path, "plaintext"), "\r\n");
+        assert_eq!(default_eol_in(false, &settings, path, "plaintext"), "\n");
+        assert_eq!(default_eol_in(true, &settings, path, "lf_lang"), "\n");
+        assert_eq!(default_eol_in(false, &settings, path, "crlf_lang"), "\r\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

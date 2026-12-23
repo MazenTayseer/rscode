@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
-use super::input_box_view::{InputId, InputLook, InputView, WordWrap};
+use super::input_box_view::{InputId, InputLook, InputView, WordWrap, input_preview_wheel};
 use super::scm_tree::TreeRow;
 use super::view_panes::{PaneContainer, SCM_CHANGES_VIEW, ViewPane};
 use crate::commands::Outcome;
@@ -163,6 +163,8 @@ pub struct ScmView {
     pub list_focus: FocusHandle,
     /// The input box models of the source controls (`inputBoxDocumentUri`), by provider handle.
     input_models: HashMap<u64, (String, std::path::PathBuf)>,
+    /// The scroll tops of the inputs drawn as previews, by provider handle.
+    preview_scroll_tops: std::cell::RefCell<HashMap<u64, Rc<std::cell::Cell<f32>>>>,
     /// Collapsed groups, by provider and group handle.
     collapsed: HashSet<(u64, u64)>,
     /// The selected row: provider, group, resource handle (`None` for the group row).
@@ -210,6 +212,7 @@ impl ScmView {
             input_focus: cx.focus_handle().tab_stop(true),
             list_focus: cx.focus_handle().tab_stop(true),
             input_models: HashMap::new(),
+            preview_scroll_tops: Default::default(),
             collapsed: HashSet::new(),
             selected: None,
             shown_input: None,
@@ -324,6 +327,7 @@ impl Workbench {
         if method == "$unregisterSourceControl"
             && let Some(handle) = handle
         {
+            self.scm.preview_scroll_tops.borrow_mut().remove(&handle);
             self.remove_scm_repository_view(handle, cx);
         }
         self.load_scm_input();
@@ -474,6 +478,7 @@ impl Workbench {
         self.scm.focused = None;
         self.scm.active = None;
         self.scm.shown_input = None;
+        self.scm.preview_scroll_tops.borrow_mut().clear();
         self.scm.selected = None;
         self.scm.collapsed.clear();
         self.scm.collapsed_folders.clear();
@@ -741,14 +746,16 @@ impl Workbench {
         self.scm.reveal_selected.set(true);
     }
 
-    /// `scmService.getRepository`: the deepest repository root holding the resource.
+    /// `scmService.getRepository`: the deepest repository root holding the resource. The root is the extension host's
+    /// `UriComponents`, compared as the model's path (`uri_parts`): on Windows a `file` root's path is `/c:/...`.
     fn scm_repository_of(&self, scheme: &str, path: &std::path::Path) -> Option<&Provider> {
         self.scm
             .model
             .providers
             .iter()
-            .filter(|provider| provider.root_uri["scheme"] == json!(scheme) && provider.root_uri["path"].as_str().is_some_and(|root| path.starts_with(root)))
-            .max_by_key(|provider| provider.root_uri["path"].as_str().map_or(0, str::len))
+            .filter_map(|provider| uri_parts(&provider.root_uri).ok().filter(|(root_scheme, root)| *root_scheme == scheme && path.starts_with(root)).map(|(_, root)| (provider, root)))
+            .max_by_key(|(_, root)| root.as_os_str().len())
+            .map(|(provider, _)| provider)
     }
 
     /// activity.ts `SCMActiveResourceContextKeyController`: the active editor's repository and whether one of its
@@ -756,7 +763,14 @@ impl Workbench {
     fn scm_active_resource_context(&self, context: &mut crate::contextkey::KeyContext) {
         let Some(document) = self.editors.pane_editor().map(|editor| editor.document()) else { return };
         let Some(provider) = self.scm_repository_of(&document.scheme, &document.path) else { return };
-        let is_resource = |resource: &Resource| resource.uri["scheme"] == json!(document.scheme) && resource.uri["path"].as_str().is_some_and(|path| document.path == std::path::Path::new(path));
+        // `key_context` is a hot path (docs/performance.md): only a resource with the editor's file name pays for
+        // `uri_parts`, which turns a Windows `/c:/...` path into the model's `C:\...`. A non-file model's name keeps
+        // its URI's `?query` and `#fragment` (`uri_parts`), so the URI's last segment only has to start it.
+        let name = document.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let is_resource = |resource: &Resource| {
+            resource.uri["path"].as_str().and_then(|path| path.rsplit('/').next()).is_some_and(|segment| name.starts_with(segment))
+                && uri_parts(&resource.uri).is_ok_and(|(scheme, path)| scheme == document.scheme && path == document.path)
+        };
         let has_changes = provider.groups.iter().any(|group| group.resources.iter().any(is_resource));
         context.insert("scmActiveResourceHasChanges".into(), json!(has_changes));
         // mainThreadSCM.ts `MainThreadSCMProvider.id`, not the extension's `id`.
@@ -1211,12 +1225,13 @@ impl Workbench {
         }
         toolbar = toolbar.child(self.inline_actions(menu, None, &context, vec![Self::provider_arg(provider)], foreground, cx));
         // `connectPrimaryMenu`: the actions outside the primary group are the toolbar's "...".
-        let primary = if menu == MenuId::ScmTitle { "navigation" } else { "inline" };
-        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &*context, |group| group != primary);
+        let primary = super::menu_hide::primary_group(menu);
+        let secondary = self.with_hidden_toolbar_actions(menu, &context, crate::menus::menu_group_actions(&self.menus, menu, &*context, |group| group != primary));
         if !secondary.is_empty() {
             let more = self.icon("toolbar-more", 22., 16., foreground);
             let args = vec![Self::provider_arg(provider)];
             let more = more.id(gpui::SharedString::from(format!("scm-repository-more-{menu:?}-{handle}"))).debug_selector(move || format!("scm-repository-more-{menu:?}-{handle}"));
+            let more = self.toolbar_context_menu(menu, None, &context, more, cx);
             toolbar = toolbar.child(
                 more.rounded(px(4.))
                     .cursor_pointer()
@@ -1321,7 +1336,7 @@ impl Workbench {
         let look = InputLook { password: false, placeholder: Some(placeholder), focused };
         let input = match editing {
             true => self.input_text(InputId::ScmInput, look, cx).into_any_element(),
-            // shortcut: another repository's input is a preview until clicked; it clips overflow without scrolling.
+            // Another repository's input is a preview until clicked; it scrolls by itself as its editor does.
             false => {
                 let line_height = px(frame.input_line_height);
                 let line = |text: String| div().h(line_height).flex().items_center().whitespace_nowrap().child(text);
@@ -1329,7 +1344,18 @@ impl Workbench {
                     true => vec![line(look.placeholder.unwrap_or_default()).text_color(self.color("input.placeholderForeground"))],
                     false => self.input_rows(InputId::ScmInput, frame.input_word_wrap, &provider.input.value, window).into_iter().map(|text| line(text.to_string())).collect(),
                 };
-                div().size_full().overflow_hidden().pt(px(2.)).flex().flex_col().children(lines).into_any_element()
+                let max_scroll_top = (lines.len() as f32 * frame.input_line_height + 4. - content_height).max(0.);
+                let scroll_top = self.scm.preview_scroll_tops.borrow_mut().entry(provider.handle).or_default().clone();
+                scroll_top.set(scroll_top.get().min(max_scroll_top));
+                let handle = provider.handle;
+                let rows = div().debug_selector(move || format!("scm-input-preview-{handle}")).absolute().top(px(2. - scroll_top.get())).left_0().flex().flex_col().children(lines);
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(rows)
+                    .when(max_scroll_top > 0., |preview| preview.child(input_preview_wheel(scroll_top, max_scroll_top)))
+                    .into_any_element()
             }
         };
         // modernUI roundedCorners.css: 4px when the SCM view sits in the panel.
@@ -1649,11 +1675,8 @@ impl Workbench {
     /// navigation): a command's icon, else its title.
     /// In a title, `bar` names the view whose action bar (actionbar.ts) the buttons are items of.
     pub(in crate::workbench) fn inline_actions(&self, menu: MenuId, bar: Option<&'static str>, context: &crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Div {
-        let primary = if matches!(menu, MenuId::ScmTitle | MenuId::ScmSourceControlTitle | MenuId::ViewTitle) { "navigation" } else { "inline" };
-        let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
-        items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
         let mut buttons = div().flex().items_center();
-        for item in items {
+        for item in self.toolbar_primary_items(menu, context).into_iter().filter(|item| !self.is_menu_item_hidden(item)) {
             let (id, button) = match &item.entry {
                 crate::menus::Entry::Command { id, .. } => (id.clone(), self.command_button(id, item.title.clone(), args.clone(), foreground, cx)),
                 crate::menus::Entry::Submenu { submenu, .. } => {
@@ -1661,6 +1684,7 @@ impl Workbench {
                     (format!("{submenu:?}"), button)
                 }
             };
+            let button = self.toolbar_context_menu(menu, Some(item), context, button, cx);
             buttons = buttons.child(match bar {
                 Some(bar) => self.action_bar_item(bar, &id, button, cx),
                 None => button,

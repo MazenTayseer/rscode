@@ -18,6 +18,7 @@ use gpui::{
 
 pub(super) mod diff_editor_view;
 pub(super) mod diff_gutter;
+pub(super) mod diff_sash;
 pub(super) mod drag_and_drop;
 pub(super) mod font_info;
 pub(super) mod injected_text_view;
@@ -26,6 +27,7 @@ pub(super) mod multi_diff_editor_view;
 mod comment_glyph;
 mod css_color;
 pub(super) mod cursor_blink;
+pub(super) mod cursor_glide;
 pub(super) mod quick_diff;
 pub(super) mod quick_diff_widget;
 pub(super) mod sticky_scroll_view;
@@ -952,8 +954,28 @@ impl Workbench {
         let border = self.connected_tab_border();
         let radius = px(7.);
         let surface_bg = |piece: Div| piece.bg(surface).group_hover(tab_group.clone(), move |piece| piece.bg(hover_surface));
-        let shoulder = |piece: Div| surface_bg(piece.absolute().bottom_0().size(radius));
-        let strip_corner = || div().size_full().bg(self.tab_strip_background()).border_b_1().border_color(border);
+        // connectedEditorTabs.css: paint the shoulder outside a rounded hole, leaving the neighbor visible.
+        let shoulder = |piece: Div, left: bool| {
+            let curve = radius / 2.; // The existing square's border is clamped to half its side.
+            let shadow = move |color: Rgba| vec![gpui::BoxShadow {
+                color: color.into(),
+                offset: point(if left { -curve } else { curve }, -curve),
+                blur_radius: px(0.),
+                spread_radius: -curve,
+                inset: true,
+            }];
+            let radii = if left { gpui::Corners { bottom_right: curve, ..Default::default() } } else { gpui::Corners { bottom_left: curve, ..Default::default() } };
+            let widths = if left { gpui::Edges { bottom: px(1.), right: px(1.), ..Default::default() } } else { gpui::Edges { bottom: px(1.), left: px(1.), ..Default::default() } };
+            let stroke = canvas(|_, _, _| (), move |bounds, _, window, _| {
+                // The inset shadow covers the device pixels rather than rounding to the nearest edge.
+                let scale = window.scale_factor();
+                let bounds = Bounds::from_corners(bounds.origin.scale(scale).map(|v| px(v.0.floor() / scale)), bounds.bottom_right().scale(scale).map(|v| px(v.0.ceil() / scale)));
+                window.paint_quad(gpui::quad(bounds, radii, gpui::transparent_black(), widths, border, Default::default()));
+            }).size_full();
+            piece.absolute().bottom_0().size(radius).shadow(shadow(surface))
+                .when(hover_surface != surface, |piece| piece.group_hover(tab_group.clone(), move |piece| piece.shadow(shadow(hover_surface))))
+                .child(stroke)
+        };
         let TabRow::Main { first, clip, after_sticky, .. } = row else { unreachable!("the upper bar's tab returned above") };
         // connectedEditorTabs.css: the first tab's top left corner is the part's, square in compact density.
         let square_corner = first && self.compact_density();
@@ -995,14 +1017,14 @@ impl Workbench {
             })
             // The first tab meets the part's own rounded corner, so it has no left shoulder; nor has one at the bar's start.
             // The shoulders overlap the fill by its stroke, so the fill's side border runs on into their curves.
-            .when(!first && !clip.left_edge, |tab| tab.child(shoulder(div().left(px(1.) - radius)).child(strip_corner().border_r_1().rounded_br(radius))))
+            .when(!first && !clip.left_edge, |tab| tab.child(shoulder(div().left(px(1.) - radius), true)))
             .child(tab)
             .when(clip.left > 0., |tab| tab.child(fill().left(px(clip.left)).w(radius).when(!after_sticky, |cap| cap.border_l_1()).rounded_tl(radius)))
             .when(clip.right > 0., |tab| {
                 tab.child(div().absolute().top_0().bottom_0().right(px(clip.right) - radius).w(radius).bg(self.tab_strip_background()))
                     .child(fill().right(px(clip.right)).w(radius).border_r_1().rounded_tr(radius))
             })
-            .child(shoulder(div().right(px(clip.right + 1.) - radius)).child(strip_corner().border_l_1().rounded_bl(radius)))
+            .child(shoulder(div().right(px(clip.right + 1.) - radius), false))
             .when_some(active_border, |tab, color| tab.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)))
             .children(drop_line)
     }
@@ -1481,7 +1503,11 @@ impl Workbench {
         let lines_top = editor.line_top(lines.start, viewport) - zones_above - editor.scroll.top;
         let first_line = lines.start;
         let mut rows = Vec::new();
-        for (index, row) in self.editor_lines(editor, lines, metrics, window, cx).into_iter().enumerate() {
+        // The glide's overlay is drawn over these rows (`cursor_glide_overlay`).
+        self.cursor_glide.borrow_mut().in_text_area = Some(editor.model_id);
+        let drawn_lines = self.editor_lines(editor, lines, metrics, window, cx);
+        self.cursor_glide.borrow_mut().in_text_area = None;
+        for (index, row) in drawn_lines.into_iter().enumerate() {
             // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
             rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
                 let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx);
@@ -1696,7 +1722,8 @@ impl Workbench {
                         }),
                     ))
                     // editorScrollbar.ts clips the lines at contentWidth: the column right of the minimap stays empty.
-                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font_weight(metrics.font_weight).children(rows)))
+                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font_weight(metrics.font_weight).children(rows)).children(self.cursor_glide_overlay(editor)))
+                    .children(self.merge_editor_overlays(editor, window, cx))
                     .children(self.marker_navigation_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.quick_diff_widget(editor, metrics, window, cx))
                     .children(self.references_peek_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -2242,7 +2269,7 @@ impl Workbench {
     fn shape_unshaped_editor_line(&self, editor: &OpenEditor, line: usize, metrics: EditorMetrics, window: &mut Window) {
         let tab_size = editor.document().indentation.tab_size;
         let decorations = Self::decorations_on(editor, line..=line);
-        let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line, tab_size);
+        let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line, tab_size, self.bracket_pair_colorization(editor));
         let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, line, tab_size));
         let runs = text_decorations::overlay_text_decoration_styles(highlights, &self.text_decoration_styles(editor, &decorations, line, tab_size));
         let default_color = gpui::Hsla::from(self.color("editor.foreground"));
@@ -2293,6 +2320,8 @@ impl Workbench {
             pixel_ratio: window.scale_factor(),
         };
         let cursor_look = if focused { self.focused_cursor_look(editor, layout, window, cx) } else { None };
+        let glide_text = cursor_glide::GlideText { font: gpui::Font { weight: metrics.font_weight, ..gpui::font(metrics.font_family) }, font_size: metrics.font_size, line_height: metrics.line_height, content_left: metrics.content_left() };
+        let glide = cursor_look.and_then(|look| self.cursor_glide_frame(editor, look.opacity, glide_text, window, cx));
         let visible_model_lines = (!range.is_empty()).then(|| (editor.model_line(range.start), editor.model_line(range.end - 1)));
         if let Some((start, end)) = visible_model_lines {
             editor.document().tokens.tokenize_viewport(&editor.document().lines, start, end);
@@ -2358,6 +2387,7 @@ impl Workbench {
         let fold_placeholder = self.color("editor.foldPlaceholderForeground");
         let rounded_selection = self.editor_option(editor, &ROUNDED_SELECTION);
         let render_whitespace = self.editor_option(editor, &RENDER_WHITESPACE);
+        let colorization = self.bracket_pair_colorization(editor);
         let render_control_characters = self.editor_option(editor, &RENDER_CONTROL_CHARACTERS);
         let whitespace_color = self.color("editorWhitespace.foreground");
         let line_height = metrics.line_height;
@@ -2506,7 +2536,9 @@ impl Workbench {
                     if max_indent_left.is_some_and(|max| left - guide_shift > max) {
                         break;
                     }
-                    let (inactive_color, active_color) = bracket_guide_colors[guide.level % 30 % bracket_guide_colors.len()];
+                    // `BracketPairGuidesClassNames.getInlineClassName`: one color pool per bracket type when colorization has one.
+                    let level = if colorization.independent_color_pool_per_bracket_type { guide.level_of_type } else { guide.level };
+                    let (inactive_color, active_color) = bracket_guide_colors[level % 30 % bracket_guide_colors.len()];
                     let color = if guide.active { active_color } else { inactive_color };
                     // indentGuides.ts theming: `.vertical` is a 1px inset box shadow, `.horizontal-top`/`-bottom` a 1px border.
                     let line = match guide.horizontal {
@@ -2615,7 +2647,7 @@ impl Workbench {
                     let marks: Vec<_> = marks.into_iter().map(|mark| (layout.char_x(mark) * char_width, text.chars().nth(mark) == Some('\t'))).collect();
                     content = content.child(whitespace_canvas(marks, char_width, line_height, whitespace_color));
                 }
-                let mut highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
+                let mut highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size, colorization);
                 // bracketMatching.ts theming participant: `editorBracketMatch.foreground` over the bracket pair colors.
                 if let Some(color) = self.theme.color("editorBracketMatch.foreground") {
                     let expanded = |byte: usize| expand_tabs(&text[..byte], tab_size).len();
@@ -2700,22 +2732,40 @@ impl Workbench {
                             (chars, width)
                         };
                         let text_color = cursor_background.unwrap_or(gpui::Rgba { r: 1. - color.r, g: 1. - color.g, b: 1. - color.b, a: color.a });
+                        if let Some(frame) = &glide {
+                            let under = (!under.is_empty()).then(|| (gpui::SharedString::from(under.clone()), text_color));
+                            content = content.child(cursor_glide::cursor_place(frame, cursor_index, color, under, x, top, cluster_width, height));
+                            if frame.gliding {
+                                continue;
+                            }
+                        }
                         content = content.child(div().absolute().top(px(top)).left(px(x)).w(px(cluster_width)).h(px(height)).opacity(look.opacity).bg(color).text_color(text_color).child(under));
                         continue;
                     }
                     // viewCursor.ts: a 2px cursor sits 1px left, between the chars.
                     let left = if x >= 1. { x - 1. } else { x };
+                    if let Some(frame) = &glide {
+                        content = content.child(cursor_glide::cursor_place(frame, cursor_index, color, None, left, top, 2., height));
+                        if frame.gliding {
+                            continue;
+                        }
+                    }
                     content = content.child(div().absolute().top(px(top)).left(px(left)).w(px(2.)).h(px(height)).opacity(look.opacity).bg(color));
                 }
                 if let Some(target) = self.text_drag.as_ref().and_then(|drag| drag.target).or(self.drop_target()).filter(|target| target.line == index) {
                     content = content.child(self.drop_target_marker(layout.x(target.column) * char_width));
                 }
                 let segment_columns = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
-                // The click handlers take the model text's visible column; the injected text's x is left out here.
+                // The click handlers take the model text's visible column or the pointer's mouse column; the
+                // injected text's x is mapped back to its model column.
                 let layout_x_at = move |workbench: &Workbench, x: gpui::Pixels| ((f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left + shift) / char_width).clamp(segment_columns.0, segment_columns.1);
                 let visible_at = move |workbench: &Workbench, x: gpui::Pixels| {
                     let x = layout_x_at(workbench, x);
                     workbench.editors.active().map_or(x, |editor| editor.line_layout(index).model_visible(x))
+                };
+                let mouse_visible_at = move |workbench: &Workbench, x: gpui::Pixels| {
+                    let x = layout_x_at(workbench, x);
+                    workbench.editors.active().map_or(x, |editor| editor.line_layout(index).mouse_visible(x))
                 };
                 let content = div()
                     .relative()
@@ -2742,7 +2792,7 @@ impl Workbench {
                         }
                         workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
-                        workbench.click_text(index, visible, modifiers, modifiers.shift, event.click_count, cx);
+                        workbench.click_text_at(index, visible, mouse_visible_at(workbench, event.position.x), modifiers, modifiers.shift, event.click_count, cx);
                         let layout_x = layout_x_at(workbench, event.position.x);
                         if let Some(editor) = workbench.editors.active_mut().filter(|_| event.click_count == 1) {
                             editor.click_past_injections(index, layout_x);
@@ -2767,7 +2817,7 @@ impl Workbench {
                         workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         let visible = visible_at(workbench, event.position.x);
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
-                        workbench.column_select_text(index, visible, event.modifiers.shift, cx);
+                        workbench.column_select_text(index, mouse_visible_at(workbench, event.position.x), event.modifiers.shift, cx);
                         workbench.show_long_line(index, visible, char_width, cx);
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, window, cx| {
@@ -2824,10 +2874,11 @@ impl Workbench {
                             Some(MouseButton::Left) if workbench.text_drag.is_some() => workbench.drag_text(index, visible_at(workbench, event.position.x), event.modifiers.alt, cx),
                             Some(MouseButton::Left) if workbench.selecting_text.is_some() && workbench.drag_scrolling.is_none() => {
                                 let visible = visible_at(workbench, event.position.x);
-                                workbench.drag_select(index, visible, event.modifiers, cx);
+                                let position = workbench.text_position(index, visible);
+                                workbench.drag_select_at(position, mouse_visible_at(workbench, event.position.x), event.modifiers, true, cx);
                                 workbench.keep_click_at_row_end(view_line, visible);
                             }
-                            Some(MouseButton::Middle) if workbench.selecting_text.is_some() => workbench.column_select_text(index, visible_at(workbench, event.position.x), true, cx),
+                            Some(MouseButton::Middle) if workbench.selecting_text.is_some() => workbench.column_select_text(index, mouse_visible_at(workbench, event.position.x), true, cx),
                             _ => {}
                         }
                     }));
@@ -3079,8 +3130,15 @@ impl Workbench {
     }
 
     pub(super) fn click_text(&mut self, line: usize, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, cx: &mut Context<Self>) {
+        self.click_text_at(line, visible, visible, modifiers, select, click_count, cx);
+    }
+
+    /// `click_text` with the pointer's mouse column kept apart from the model position: `visible` is the
+    /// model column nearest the pointer, `mouse_visible` its mouse column (`mouseColumn`), past the line's
+    /// end too.
+    pub(super) fn click_text_at(&mut self, line: usize, visible: f32, mouse_visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, cx: &mut Context<Self>) {
         let position = self.text_position(line, visible);
-        self.dispatch_mouse(position, visible, modifiers, select, click_count, true, cx);
+        self.dispatch_mouse(position, mouse_visible, modifiers, select, click_count, true, cx);
     }
 
     /// Half of a `suppressMouseDown` view zone: a press there focuses the editor and starts a mouse-down operation at
@@ -3186,7 +3244,8 @@ impl Workbench {
     }
 
     /// The middle button selects a column (`editor.scrollOnMiddleClick` off): from the pointer, or with
-    /// Shift or while dragging from where the last column selection started.
+    /// Shift or while dragging from where the last column selection started. `visible` is the pointer's mouse
+    /// column, past the line's end too.
     fn column_select_text(&mut self, line: usize, visible: f32, extend: bool, cx: &mut Context<Self>) {
         let editor = self.editors.active_mut().expect("text is clickable only with an editor open");
         let before = editor.selections.clone();
