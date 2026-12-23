@@ -33,7 +33,7 @@ impl Workbench {
     /// `getEditorGroupFromOptions`: the modal group unless `workbench.editor.useModal` is `off` or extension tests run.
     pub(super) fn open_preferences_file(&mut self, scheme: &str, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if !self.uses_modal_group() {
-            return self.open_disk_resource(scheme, path, true, window, cx);
+            return drop(self.open_disk_resource(scheme, path, true, window, cx));
         }
         self.enter_modal_group(window, cx);
         self.open_file_in_active_group(scheme, path, true, window, cx);

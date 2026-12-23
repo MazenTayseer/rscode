@@ -132,12 +132,17 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path, wait
             // closes the connection at once. It deletes the marker once the files closed. A marker on a UNC host is not looked
             // at, as the host may not be allowed: the CLI sees it go, and this process ends with that app.
             let on_unc_host = files::unc::unc_access_error(&marker.to_string_lossy(), &[]).is_some();
-            while (on_unc_host || marker.exists()) && Stream::connect(socket).is_ok() {
+            while (on_unc_host || marker.exists()) && listens(&Stream::connect(socket)) {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
     }
     Some(answer.trim_end() != REFUSED)
+}
+
+/// Whether an app listens on the socket that `connection` was made to. One whose pipe stays busy on Windows still runs.
+fn listens(connection: &std::io::Result<Stream>) -> bool {
+    connection.as_ref().map_or_else(|error| error.kind() == std::io::ErrorKind::TimedOut, |_| true)
 }
 
 /// The answer to a launch that opens; a `--wait` keeps the connection after it.
@@ -406,6 +411,18 @@ mod tests {
         }
         assert!(marker.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_app_whose_pipe_is_busy_still_listens() {
+        use std::io::ErrorKind;
+        assert!(listens(&Err(ErrorKind::TimedOut.into())));
+        for gone in [ErrorKind::NotFound, ErrorKind::ConnectionRefused] {
+            assert!(!listens(&Err(gone.into())));
+        }
+        // ERROR_SEM_TIMEOUT, as `WaitNamedPipeW` fails.
+        #[cfg(windows)]
+        assert!(listens(&Err(std::io::Error::from_raw_os_error(121))));
     }
 
     /// diagnosticsMainService.ts `getMainDiagnostics`: each window with its title and folders.

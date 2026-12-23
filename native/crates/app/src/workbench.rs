@@ -332,7 +332,7 @@ use storage::Storage;
 use gpui::{ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontFeatures, FontWeight, MouseButton, MouseDownEvent, Rgba, Stateful, Task, Window, canvas, div, point, prelude::*, px, rgb, svg, transparent_black};
 use serde_json::Value;
 
-use crate::commands::Commands;
+use crate::commands::{Commands, Outcome};
 use crate::contextkey;
 use crate::keybindings::{OS, Os};
 use crate::menus::MenuId;
@@ -1359,11 +1359,12 @@ impl Workbench {
     /// A single click opens a preview editor and keeps the focus in the Explorer, a double click opens a pinned
     /// one and focuses it (`workbench.editor.enablePreview`).
     pub fn open_file(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_disk_resource("file", path, pinned, window, cx);
+        drop(self.open_disk_resource("file", path, pinned, window, cx));
     }
 
-    /// `open_file` of a resource of a disk provider (`on_disk`): a file or a user data file.
-    pub(super) fn open_disk_resource(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// `open_file` of a resource of a disk provider (`on_disk`): a file or a user data file. A notebook or a custom editor
+    /// opens later, or fails to.
+    pub(super) fn open_disk_resource(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         // with the focus in the Output panel's editor the file opened inside the Output view; a file opens in an editor group.
         self.leave_panel_group();
         let revealed = self.reveal_group(&Value::Null, |editor| editor.document().is(scheme, &path));
@@ -1381,21 +1382,22 @@ impl Workbench {
                 self.leave_locked_group(scheme, &path);
             }
         }
-        self.open_file_in_active_group(scheme, path, pinned, window, cx);
+        self.open_file_in_active_group(scheme, path, pinned, window, cx)
     }
 
-    pub(super) fn open_file_in_active_group(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_file_in_active_group(&mut self, scheme: &str, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         // The group of a side by side editor opens the file, not its secondary side's; nor does the panel's editor.
         self.leave_panel_group();
         if path.to_string_lossy().ends_with(crate::search_editor::SEARCH_EDITOR_EXT) {
-            return self.open_search_editor_file(path, pinned, window, cx);
+            self.open_search_editor_file(path, pinned, window, cx);
+            return Outcome::done();
         }
         if self.custom_editor_for(scheme, &path).is_some() {
             let options = serde_json::json!({ "pinned": pinned, "preserveFocus": !pinned });
-            drop(self.open_with_resolver(&crate::editor::uri_value(scheme, &path), None, options, window, cx));
-            return;
+            return self.open_with_resolver(&crate::editor::uri_value(scheme, &path), None, options, window, cx);
         }
         self.open_text_file(scheme, path, pinned, window, cx);
+        Outcome::done()
     }
 
     /// Opens or activates the file in the text editor, whatever editor its resource resolves to.

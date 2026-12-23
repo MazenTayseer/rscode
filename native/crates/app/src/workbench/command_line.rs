@@ -364,8 +364,8 @@ impl Workbench {
                     let selection = json!({ "startLineNumber": line, "startColumn": file.column.unwrap_or(1) });
                     outcomes.push(self.execute_command("_workbench.open", vec![file_uri(&file.path), json!([null, { "pinned": true, "selection": selection }])], window, cx));
                 }
-                (None, Some((resolver_cache, editors_known))) => self.open_startup_file(file.path.clone(), resolver_cache, editors_known, window, cx),
-                (None, None) => self.open_file(file.path.clone(), true, window, cx),
+                (None, Some((resolver_cache, editors_known))) => outcomes.push(self.open_startup_file(file.path.clone(), resolver_cache, editors_known, window, cx)),
+                (None, None) => outcomes.push(self.open_disk_resource("file", file.path.clone(), true, window, cx)),
             }
         }
         let Some(wait) = files.wait.clone() else { return };
@@ -374,8 +374,9 @@ impl Workbench {
             return;
         }
         let paths = files.paths_to_wait_for();
-        let opened_plain_file = files.open.iter().any(|file| file.line.is_none());
-        let opening = Rc::new(OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(opened_plain_file) });
+        // Before the task runs: the window may close first.
+        let opened = outcomes.iter().any(|outcome| matches!(outcome, Outcome::Ready(Ok(_))));
+        let opening = Rc::new(OpeningWait { wait: std::cell::Cell::new(Some(wait)), opened: std::cell::Cell::new(opened) });
         self.opening_waits.push(opening.clone());
         cx.spawn_in(window, async move |workbench, cx| {
             opening.settle(outcomes).await;

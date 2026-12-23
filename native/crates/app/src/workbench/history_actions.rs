@@ -189,7 +189,7 @@ impl Workbench {
                 self.editors.activate(index);
                 self.editors_changed(cx);
             }
-            None if crate::editor::on_disk(&entry.scheme) => self.open_disk_resource(&entry.scheme.clone(), entry.path.clone(), true, window, cx),
+            None if crate::editor::on_disk(&entry.scheme) => drop(self.open_disk_resource(&entry.scheme.clone(), entry.path.clone(), true, window, cx)),
             None => return,
         }
         window.focus(&self.editor_focus, cx);

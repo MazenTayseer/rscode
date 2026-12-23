@@ -274,13 +274,80 @@ fn a_wait_ends_as_complete_once_one_of_its_files_opened() {
     }
 }
 
-/// Opens two diffs with `--wait`, a first instance's and a second one's, and lets `end` run before their editors open.
+fn contribute_notebooks(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
+    workbench.update(cx, |workbench, _| workbench.extensions.push(scan_extension(&workbench.app_root.join("extensions/ipynb"), true).unwrap()));
+}
+
+/// The test's extension host does not answer, so the notebook has no serializer.
+#[gpui::test]
+fn a_wait_whose_notebook_fails_to_open_is_refused(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-notebook-failed", cx);
+    contribute_notebooks(&workbench, cx);
+    std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+    let marker = dir.join("marker");
+    let cache = ["*.ipynb".to_owned()];
+    for startup in [None, Some((&cache[..], true))] {
+        std::fs::write(&marker, "").unwrap();
+        let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.ipynb"], &dir).files;
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_command_line_files(files, startup, window, cx));
+        cx.run_until_parked();
+        super::wait_for_refusals();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "refused");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_wait_whose_notebook_opened_goes_on(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-notebook", cx);
+    contribute_notebooks(&workbench, cx);
+    let (marker, notebook) = (dir.join("marker"), dir.join("a.ipynb"));
+    std::fs::write(&marker, "").unwrap();
+    std::fs::write(&notebook, "{}").unwrap();
+    let data = serde_json::json!({ "cells": [], "metadata": {} });
+    let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.ipynb"], &dir).files;
+    workbench.update_in(cx, |workbench, window, cx| {
+        // As once its serializer answered; one that is not held is released at once.
+        let uri = crate::editor::uri_value("file", &notebook);
+        workbench.host.notebooks.held.push(crate::notebook::uri_string(&uri));
+        workbench.add_notebook(uri, "jupyter-notebook", &data, false, cx);
+        workbench.open_command_line_files(files, None, window, cx);
+    });
+    cx.run_until_parked();
+    super::wait_for_refusals();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.wait_files.len(), workbench.opening_waits.len())), (1, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_window_that_ends_right_after_an_editor_opened_completes_the_wait(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("wait-opened", cx);
+    let marker = dir.join("marker");
+    for file in [&["--goto", "a.txt:2"][..], &["b.txt"], &["missing.txt"]] {
+        std::fs::write(&marker, "").unwrap();
+        let marker_path = marker.to_string_lossy();
+        let files = command_line(&[&["--wait", "--waitMarkerFilePath", &marker_path], file].concat(), &dir).files;
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_command_line_files(files, None, window, cx);
+            workbench.delete_wait_markers();
+        });
+        cx.run_until_parked();
+        super::wait_for_refusals();
+        assert!(!marker.exists(), "{file:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Opens `file` twice with `--wait`, as a first instance and as a second one, and lets `end` run before its editor opens.
 #[cfg(unix)]
-fn refused_while_opening(name: &str, cx: &mut TestAppContext, end: impl FnOnce(gpui::Entity<Workbench>, &mut VisualTestContext)) {
+fn refused_while_opening(file: &str, name: &str, cx: &mut TestAppContext, end: impl FnOnce(gpui::Entity<Workbench>, &mut VisualTestContext)) {
     let (dir, workbench, cx) = workbench_in(name, cx);
     let marker = dir.join("marker");
     std::fs::write(&marker, "").unwrap();
-    let first = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "--diff", "a.txt", "b.txt"], &dir);
+    contribute_notebooks(&workbench, cx);
+    std::fs::write(dir.join("a.ipynb"), "{}").unwrap();
+    let first = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), file], &dir);
     let (answer, mut instance) = crate::launch::Answer::pair();
     instance.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
     let mut second = first.files.clone();
@@ -304,13 +371,15 @@ fn refused_while_opening(name: &str, cx: &mut TestAppContext, end: impl FnOnce(g
 #[cfg(unix)]
 #[gpui::test]
 fn a_window_that_ends_while_files_open_refuses_their_wait(cx: &mut TestAppContext) {
-    refused_while_opening("wait-opening", cx, |workbench, cx| workbench.update(cx, |workbench, _| workbench.delete_wait_markers()));
+    for (file, name) in [("a.ipynb", "wait-opening"), ("missing.ipynb", "wait-opening-missing")] {
+        refused_while_opening(file, name, cx, |workbench, cx| workbench.update(cx, |workbench, _| workbench.delete_wait_markers()));
+    }
 }
 
 #[cfg(unix)]
 #[gpui::test]
 fn a_workbench_released_while_files_open_refuses_their_wait(cx: &mut TestAppContext) {
-    refused_while_opening("wait-released", cx, |workbench, cx| {
+    refused_while_opening("a.ipynb", "wait-released", cx, |workbench, cx| {
         let released = workbench.downgrade();
         drop(workbench);
         cx.update(|window, _| window.remove_window());

@@ -301,7 +301,7 @@ impl Workbench {
             Some((id, _)) => self.reveal_outline_symbol(&id, false, window, cx),
             None => {
                 match crate::workbench::host_requests::uri_parts(&resource) {
-                    Ok(("file", path)) => self.open_file_in_active_group("file", path, pinned, window, cx),
+                    Ok(("file", path)) => drop(self.open_file_in_active_group("file", path, pinned, window, cx)),
                     _ => drop(self.try_show_text_document(&resource, &json!({ "pinned": pinned }), window, cx)),
                 }
             }
