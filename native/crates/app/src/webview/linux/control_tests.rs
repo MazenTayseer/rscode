@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Bounds, HitboxBehavior, IntoElement, Modifiers, Render, ScrollDelta, ScrollEvent, Styled, canvas, point, px, size};
+use gpui::{Bounds, HitboxBehavior, IntoElement, Modifiers, PinchEvent, Render, ScrollDelta, ScrollEvent, Styled, canvas, point, px, size};
 use gtk::glib::Propagation;
 use gtk::prelude::*;
 use webkit2gtk::WebView;
@@ -80,4 +80,9 @@ fn control_is_pressed_before_the_wheel_and_released_before_the_focus(cx: &mut gp
     scroll(Modifiers::control());
     view.release_keyboard();
     assert_eq!(seen.take(), ["press", "wheel", "release", "blur"]);
+
+    view.take_keyboard();
+    view.state.borrow_mut().size = Some((300, 300));
+    cx.simulate_event(PinchEvent { position, delta: 0.1, modifiers: Modifiers::control(), ..Default::default() });
+    assert_eq!(seen.take(), ["press", "wheel"], "a pinch brings Control's state too");
 }

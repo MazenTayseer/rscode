@@ -475,7 +475,7 @@ impl Workbench {
                 workbench.toggle_scm_tree_row(handle, None, repository_id(handle), cx);
                 cx.notify();
             })))
-            .children(self.scm_repository_parts(provider, repositories, MenuId::ScmSourceControlInline, std::rc::Rc::new(Self::scm_context_from(base_context, provider, None, None)), gpui::FontWeight::NORMAL, foreground, cx))
+            .children(self.scm_repository_parts(provider, repositories, MenuId::ScmSourceControlInline, std::rc::Rc::new(Self::scm_repository_context_from(base_context, provider)), gpui::FontWeight::NORMAL, foreground, cx))
             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 window.focus(&workbench.scm.repositories.focus.clone(), cx);
                 workbench.click_scm_tree_row(&repository_id(handle), event.modifiers());

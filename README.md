@@ -50,18 +50,18 @@ GitHub recorded over 27,000 downloads of [RSCode 1.151.0.4 packages](https://git
 ## Coverage
 
 <!-- coverage:start -->
-![659 of 683 items done. 419 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![661 of 685 items done. 419 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
-The [ledger](port/ledger.md) tracks 442 parts and 241 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
+The [ledger](port/ledger.md) tracks 442 parts and 243 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
 <details><summary>23 parts with open gaps · Area and milestone details</summary>
 
 Each part counts once, even when several issues describe its gaps.
 
-- `workbench/contrib/webview` · 10 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366)
+- `workbench/contrib/webview` · 9 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366)
 - `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
+- `workbench/contrib/terminal` · 3 gaps · [#897](https://github.com/rokartur/rscode/issues/897)
 - `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
-- `workbench/contrib/terminal` · 2 gaps · [#897](https://github.com/rokartur/rscode/issues/897)
 - `workbench/parts/editor` · 2 gaps · [#601](https://github.com/rokartur/rscode/issues/601)
 - `workbench/parts/titlebar` · 2 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
 - `workbench/services/views` · 2 gaps · [#464](https://github.com/rokartur/rscode/issues/464), [#634](https://github.com/rokartur/rscode/issues/634)
@@ -100,7 +100,7 @@ Each part counts once, even when several issues describe its gaps.
 **Milestone tasks**
 
 - M24 Windows · 36 of 37 done
-- M23 Linux · 39 of 39 done
+- M23 Linux · 41 of 41 done
 - M21 uplift · 54 of 54 done
 - M29 uplift · 72 of 72 done
 - M33 uplift · 39 of 39 done

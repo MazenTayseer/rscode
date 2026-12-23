@@ -339,7 +339,7 @@ fn main() -> anyhow::Result<()> {
     // Read once: a change of argv.json needs a restart, as upstream.
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
-    let startup = startup_requests(command_line, WindowRequest { development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() });
+    let mut startup: Vec<_> = startup_requests(command_line, WindowRequest { development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() }).collect();
     #[cfg(target_os = "macos")]
     touch_bar::ignore_stale_finder_observations();
     let application = application();
@@ -376,6 +376,7 @@ fn main() -> anyhow::Result<()> {
         for ui in restored.iter_mut().filter_map(|window| window.ui.as_mut()) {
             ui.minimized &= exact_restore.is_some();
         }
+        reuse_startup_backup(&app.user_data, &mut startup[0], &mut restored);
         let opens_startup = !opens_documents && (!no_cli_paths || restored.is_empty());
         cx.spawn(async move |cx| {
             let mut opened_urls = futures::StreamExt::chain(futures::stream::iter(launch_urls), urls);
@@ -393,7 +394,7 @@ fn main() -> anyhow::Result<()> {
             open_window_or_log(restored_request(window), cx);
         }
         if opens_startup {
-            let (opened, files_window) = open_startup_windows(startup, |request| open_window(request, cx));
+            let (opened, files_window) = open_startup_windows(startup.into_iter(), |request| open_window(request, cx));
             if opened == 0 && cx.windows().is_empty() {
                 workbench::command_line::wait_for_refusals();
                 std::process::exit(1);
@@ -1268,6 +1269,26 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
     windows
 }
 
+/// windowsMainService.ts `doOpen`: open files in the restored empty window that already owns their hot-exit
+/// backup. If a backup is not in the saved window list, let the new window recover it as usual.
+fn reuse_startup_backup(user_data: &Path, startup: &mut WindowRequest, restored: &mut Vec<windows_state::WindowState>) {
+    let owner = |backup: String| restored.iter().position(|window| {
+        window.workspace.is_none() && window.folder.is_none()
+            && window.backup_path.as_deref().and_then(Path::file_name).is_some_and(|name| name == backup.as_str())
+    });
+    if startup.workspace.is_none()
+        && !startup.files.is_empty()
+        && !restored.is_empty()
+        && let Some(owners) = backups::empty_window_backups(user_data).into_iter().map(owner).collect::<Option<Vec<_>>>()
+        && let Some(&index) = owners.first()
+    {
+        let window = restored.remove(index);
+        startup.backup_folder = window.backup_path;
+        // The file was asked for, so its window does not come back minimized.
+        startup.ui = window.ui.map(|ui| windows_state::UiState { minimized: false, ..ui });
+    }
+}
+
 /// windowsMainService.ts `doOpen` of a window of the last session: its workspace file, else its folder by URI
 /// (`resolveOpenable`), with its empty window backup folder and its state.
 fn restored_request(window: windows_state::WindowState) -> WindowRequest {
@@ -1292,6 +1313,51 @@ fn a_finder_launch_restores_the_last_session_only_with_preserve() {
     assert_eq!(restored_with("preserve"), [folder]);
     assert_eq!(restored_with("all"), []);
     std::fs::remove_dir_all(&user_data).unwrap();
+}
+
+#[test]
+fn a_file_startup_reuses_only_the_window_that_owns_its_backup() {
+    use workbench::command_line::{FileToOpen, FilesToOpen, Wait};
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("rscode-startup-backup-{}-{nanos:x}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let home = |id: &str| dir.join("Backups").join(id);
+    let draft = uri::Uri::parse("untitled:Untitled-1").unwrap();
+    let backed_up = |id: &str| {
+        backups::register(&dir, "emptyWindows", json!({ "backupFolder": id }));
+        windows_state::WindowState { backup_path: Some(home(id)), ..Default::default() }
+    };
+    let recovered = windows_state::WindowState {
+        ui: Some(windows_state::UiState { mode: windows_state::NORMAL, display: None, x: 10., y: 20., width: 800., height: 600., minimized: true }),
+        ..backed_up("after-last-session")
+    };
+    let old = backed_up("last-session");
+    let mut restored = vec![old.clone()];
+    backups::write(&home("after-last-session"), &draft, "", None, b"recovered").unwrap();
+    let files = FilesToOpen {
+        open: vec![FileToOpen { path: "requested.ts".into(), line: None, column: None }],
+        wait: Some(Wait { marker: Some("wait".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    let mut startup = WindowRequest { files, ..Default::default() };
+    reuse_startup_backup(&dir, &mut startup, &mut restored);
+    assert!(startup.backup_folder.is_none(), "an older empty window must not shadow an unlisted backup");
+    assert_eq!(restored, [old.clone()]);
+
+    backups::write(&home("last-session"), &draft, "", None, b"older").unwrap();
+    let mut restored = vec![recovered.clone()];
+    reuse_startup_backup(&dir, &mut startup, &mut restored);
+    assert!(startup.backup_folder.is_none(), "no other window recovers the unlisted backup");
+    assert_eq!(restored, [recovered.clone()]);
+
+    restored.push(old.clone());
+    reuse_startup_backup(&dir, &mut startup, &mut restored);
+    let shown = recovered.ui.map(|ui| windows_state::UiState { minimized: false, ..ui });
+    assert_eq!((startup.backup_folder, startup.ui), (recovered.backup_path, shown));
+    assert_eq!(startup.files.open[0].path, Path::new("requested.ts"));
+    assert_eq!(startup.files.wait.unwrap().marker, Some("wait".into()));
+    assert_eq!(restored, [old]);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// windowsMainService.ts `open` with `addRecentlyOpened`: the window's folder or workspace and its file.

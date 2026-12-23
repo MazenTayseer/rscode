@@ -451,7 +451,7 @@ impl Workbench {
         let (scheme, ref path) = uri_parts(uri)?;
         if !self.enter_requested_modal_group(&options["position"], window, cx) {
             self.activate_column(&options["position"], Some((scheme, path)));
-            let revealed = self.reveal_group(options, |editor| editor.document().is(scheme, path));
+            let revealed = self.reveal_group(options, |editor| editor.document().matches_tab_resource(scheme, path));
             if let Some(group) = revealed {
                 self.activate_group(group);
             } else if !super::editor_groups::explicit_group(&options["position"]) {
@@ -462,12 +462,12 @@ impl Workbench {
             }
         }
         let pinned = options["pinned"] == json!(true);
-        if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is(scheme, path)) {
+        if let Some(index) = self.editors.editors.iter().position(|editor| editor.document().matches_tab_resource(scheme, path)) {
             self.editors.activate(index);
             if pinned {
                 self.editors.pin(index);
             }
-        } else if let Some(index) = self.editors.models.iter().position(|model| model.document().is(scheme, path)) {
+        } else if let Some(index) = self.editors.models.iter().position(|model| model.document().matches_tab_resource(scheme, path)) {
             // editorGroupView.ts pins a dirty editor when it opens.
             let preview = !pinned && !self.editors.models[index].is_dirty();
             self.editors.show_model(index, preview);

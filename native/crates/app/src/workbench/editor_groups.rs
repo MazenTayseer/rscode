@@ -644,7 +644,7 @@ impl Workbench {
         let target = match self.groups_in_grid_order().get(column as usize) {
             Some(&group) if column >= 0 => group,
             _ => {
-                let has_opening = |workbench: &Self, group: u32| opening.is_some_and(|(scheme, path)| workbench.editors.group_tabs(group).0.iter().any(|editor| editor.document().is(scheme, path)));
+                let has_opening = |workbench: &Self, group: u32| opening.is_some_and(|(scheme, path)| workbench.editors.group_tabs(group).0.iter().any(|editor| editor.document().matches_tab_resource(scheme, path)));
                 let side = self.group_in_direction(direction).filter(|group| !self.editors.locked.contains(group) || has_opening(self, *group));
                 side.unwrap_or_else(|| self.add_group_beside(direction))
             }

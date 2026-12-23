@@ -232,6 +232,45 @@ fn the_repositories_rows_draw_inset_guides_and_more_actions(cx: &mut TestAppCont
     });
 }
 
+/// menus.ts `getRepositoryContextMenu` and `getRepositoryMenu` (#1651): a repository's right-click menu and its row's
+/// actions read the provider's `contextValue` as `scmProviderContext`, so Git's worktree actions show on a worktree
+/// and not on a repository or a provider without the value.
+#[gpui::test]
+fn a_repositorys_menus_read_its_context_value(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
+    let (workbench, _receiver, cx) = workbench_in("scm-provider-context", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root, context) in [(0, "/w/repo", Some("repository")), (1, "/w/worktree", Some("worktree")), (2, "/w/plain", None)] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root), window, cx));
+            if let Some(context) = context {
+                drop(workbench.handle_scm_request("$updateSourceControl", &[json!(handle), json!({ "contextValue": context })], window, cx));
+            }
+        }
+        for menu in [MenuId::ScmSourceControl, MenuId::ScmSourceControlInline] {
+            let entry = Entry::Command { id: "git.openWorktree".into(), precondition: None, toggled: None, alt: None };
+            let when = crate::contextkey::Expr::deserialize("scmProvider == git && scmProviderContext == worktree");
+            workbench.menus.push(MenuItem { menu, entry, title: "Open Worktree".into(), group: "1_worktree".into(), order: 1., when });
+        }
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("workbench.scm.repositories.focus", vec![], window, cx));
+    });
+    cx.run_until_parked();
+    for (handle, shown) in [(0, false), (1, true), (2, false)] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.show_scm_source_control_menu(handle, Vec::new(), Default::default(), window, cx);
+            let menu = workbench.context_menu.take();
+            let found = menu.is_some_and(|menu| menu.levels[0].actions.iter().any(|action| matches!(action, MenuAction::Command { id, .. } if id == "git.openWorktree")));
+            assert_eq!(found, shown, "the right-click menu of repository {handle}");
+        });
+    }
+    // The row draws its "..." only when an action outside `inline` matches.
+    assert!(cx.debug_bounds("scm-repository-more-ScmSourceControlInline-1").is_some(), "the worktree's row has the action");
+    assert!(cx.debug_bounds("scm-repository-more-ScmSourceControlInline-0").is_none(), "the repository's row does not");
+    assert!(cx.debug_bounds("scm-repository-more-ScmSourceControlInline-2").is_none(), "a row without a context value does not");
+}
+
 /// scmViewPane.ts `SCMActionButton` (#1210): the action button's chevron opens `secondaryCommands`, a separator
 /// between groups and labels without their icons (menu.ts `stripIcons`); its hover is button.ts `ButtonWithDropdown`'s
 /// "More Actions..."; and an entry runs its own command with its own arguments, as git's share `git.commit`.

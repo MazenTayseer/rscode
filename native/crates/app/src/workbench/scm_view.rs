@@ -902,6 +902,17 @@ impl Workbench {
         context
     }
 
+    /// The context keys of a repository's own menus, `scm/sourceControl` and `scm/repository`: `scm_context_from` with
+    /// the provider's `contextValue` as `scmProviderContext`, unset without one (menus.ts `getRepositoryContextMenu`
+    /// and `getRepositoryMenu`; the title, group and resource menus do not get the key).
+    pub(super) fn scm_repository_context_from(base: &crate::contextkey::KeyContext, provider: &Provider) -> crate::contextkey::KeyContext {
+        let mut context = Self::scm_context_from(base, provider, None, None);
+        if let Some(value) = &provider.context_value {
+            context.insert("scmProviderContext".into(), json!(value));
+        }
+        context
+    }
+
     /// The key context while the view has focus: the repository and the input's state.
     pub(in crate::workbench) fn scm_key_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         self.scm_active_resource_context(context);

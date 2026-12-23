@@ -31,6 +31,31 @@ fn file_uri(path: &Path) -> Value {
     crate::editor::uri_value("file", path)
 }
 
+#[cfg(windows)]
+#[gpui::test]
+fn a_definition_reuses_the_unc_tab_in_the_requested_group_before_a_hidden_model(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("show-definition-unc", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let [first, target, hidden] = [r"\\Host\share\cc.d.ts", r"\\HOST\share\cc.d.ts", r"\\host\share\cc.d.ts"].map(|path| {
+            let mut document = workbench.read_document("file", &dir.join("far.js")).unwrap();
+            document.path = PathBuf::from(path);
+            document
+        });
+        let requested = hidden.uri();
+        workbench.editors.open(first, false);
+        workbench.activate_column(&json!(1), None);
+        workbench.editors.open(target, false);
+        let expected = workbench.editors.active().unwrap().model_id;
+        workbench.editors.open_model(hidden);
+        workbench.host.send_tabs(&workbench.editors);
+        workbench.activate_column(&json!(0), None);
+        workbench.try_show_text_document(&requested, &json!({ "position": 1 }), window, cx).unwrap();
+        assert_eq!(workbench.editors.active().unwrap().model_id, expected);
+        assert_eq!(workbench.editors.editors.len(), 1);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn workbench_open_shows_files_and_untitled_files_and_rejects_other_strings(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("workbench-open", cx);

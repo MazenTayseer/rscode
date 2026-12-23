@@ -213,6 +213,13 @@ impl TextDocument {
         self.scheme == scheme && self.path == path
     }
 
+    /// For a Windows file tab, URI.toString folds the UNC host but preserves the share and file path.
+    pub fn matches_tab_resource(&self, scheme: &str, path: &Path) -> bool {
+        self.is(scheme, path) || cfg!(windows) && scheme == "file" && self.scheme == scheme
+            && matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::UNC(..)))
+            && self.uri_string() == uri_string(scheme, path)
+    }
+
     /// uriIdentityService.ts `extUri.isEqual` for the disk, which has no PathCaseSensitive: a path in any case.
     pub fn is_on_disk(&self, scheme: &str, path: &Path) -> bool {
         self.scheme == scheme && on_disk(scheme) && self.path.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
