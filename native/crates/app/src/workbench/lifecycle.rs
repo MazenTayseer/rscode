@@ -256,10 +256,12 @@ pub(crate) fn watch_macos_quit(cx: &App) {
         if cx.windows().into_iter().any(|handle| handle.downcast::<Workbench>().is_some()) {
             save_windows_state(cx);
         }
-        for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
-            let _ = handle.update(cx, |workbench, _, _| workbench.delete_wait_markers());
+        // In the background, one task each: a marker on a share that does not answer holds up neither the quit nor another wait.
+        let waits = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()?.update(cx, |workbench, _, _| workbench.take_waits_to_complete()).ok()).flatten().collect::<Vec<_>>();
+        let completed = waits.into_iter().map(|wait| cx.background_executor().spawn(async move { wait.complete() })).collect::<Vec<_>>();
+        async move {
+            futures::future::join_all(completed).await;
         }
-        async {}
     }).detach();
 }
 

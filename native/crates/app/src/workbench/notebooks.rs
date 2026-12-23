@@ -252,6 +252,7 @@ impl Workbench {
         cx.spawn(async move |workbench, cx| {
             let result = resolve_notebook(&workbench, cx, uri.clone(), view_type, None, false).await;
             match result.is_err() {
+                true if expiry.is_ready() => {}
                 true => {
                     drop(expiry);
                     let _ = workbench.update(cx, |workbench, _| workbench.host.notebooks.release(&key));
@@ -1550,7 +1551,7 @@ mod tests {
     /// Each pending open has its own reference: one that fails lets go of no other's.
     #[gpui::test]
     fn a_failed_open_keeps_the_notebook_of_another_pending_open(cx: &mut gpui::TestAppContext) {
-        for first in ["$tryOpenNotebook", "an editor"] {
+        for first in ["$tryOpenNotebook", "an expired $tryOpenNotebook", "an editor"] {
             let (workbench, cx) = crate::workbench::update::tests::workbench(cx);
             let (sender, host) = std::sync::mpsc::channel();
             let uri = json!({ "$mid": 1, "scheme": "file", "path": "/notebooks/a.ipynb" });
@@ -1567,6 +1568,10 @@ mod tests {
             cx.run_until_parked();
             let mut reads: Vec<_> = host.try_iter().filter(|message| message.method == "resolveTextContent").collect();
             assert_eq!(reads.len(), 2, "{first}");
+            if first == "an expired $tryOpenNotebook" {
+                cx.executor().advance_clock(HOST_REFERENCE_AGE);
+                cx.run_until_parked();
+            }
             let _ = reads.remove(0).reply.unwrap().send(Err(json!("unreadable")));
             cx.run_until_parked();
             let _ = reads.remove(0).reply.unwrap().send(Ok(json!("{}")));

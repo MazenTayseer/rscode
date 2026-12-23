@@ -557,15 +557,22 @@ fn a_window_that_ends_right_after_an_open_custom_editor_showed_completes_the_wai
     let (_, host) = wait_on_custom_editor("$registerCustomEditorProvider", false, &dir, &workbench, cx);
     resolve_custom_editor(&host, cx);
     let marker = dir.join("second-marker");
-    std::fs::write(&marker, "").unwrap();
-    let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.bin"], &dir).files;
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.open_command_line_files(files, None, window, cx);
-        workbench.delete_wait_markers();
-    });
-    cx.run_until_parked();
-    super::wait_for_refusals();
-    assert!(!marker.exists());
+    let uri = crate::editor::uri_value("file", &dir.join("a.bin"));
+    for replacing in [false, true] {
+        std::fs::write(&marker, "").unwrap();
+        let files = command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.bin"], &dir).files;
+        let (_replacement, pending) = futures::channel::oneshot::channel();
+        workbench.update_in(cx, |workbench, window, cx| {
+            if replacing {
+                drop(workbench.end_wait_unless_replaced(&uri, super::Outcome::Pending(pending), cx));
+            }
+            workbench.open_command_line_files(files, None, window, cx);
+            workbench.delete_wait_markers();
+        });
+        cx.run_until_parked();
+        super::wait_for_refusals();
+        assert!(!marker.exists(), "a replacement is pending: {replacing}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

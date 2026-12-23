@@ -142,10 +142,20 @@ fn native_quit_completes_the_waits(cx: &mut TestAppContext) {
     let (answer, mut instance) = crate::launch::Answer::pair();
     instance.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
     workbench.update(window, |workbench, _| workbench.waits.push(crate::workbench::command_line::Wait { marker: Some(marker.clone()), launch: Some(answer) }));
-    window.update(|_, cx| watch_macos_quit(cx));
+    let kept_by_the_observer = std::rc::Rc::new(std::cell::Cell::new(false));
+    window.update(|_, cx| {
+        watch_macos_quit(cx);
+        let (marker, kept) = (marker.clone(), kept_by_the_observer.clone());
+        cx.on_app_quit(move |_| {
+            kept.set(marker.exists());
+            async {}
+        })
+        .detach();
+    });
 
     cx.quit();
 
+    assert!(kept_by_the_observer.get(), "the marker is deleted in the background");
     assert!(!marker.exists());
     let mut answered = [0; 10];
     std::io::Read::read_exact(&mut instance, &mut answered).unwrap();

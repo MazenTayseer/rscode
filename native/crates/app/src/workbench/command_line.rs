@@ -465,11 +465,18 @@ impl Workbench {
                 }
                 Outcome::Ready(result)
             }
-            Outcome::Pending(opening) => {
+            Outcome::Pending(mut opening) => {
+                let answered = opening.try_recv().ok().flatten();
+                if let Some(Ok(value)) = answered {
+                    return Outcome::Ready(Ok(value));
+                }
                 let (reply, receiver) = futures::channel::oneshot::channel();
                 self.wait_replacing.push(path.clone());
                 cx.spawn(async move |workbench, cx| {
-                    let result = opening.await;
+                    let result = match answered {
+                        Some(result) => Ok(result),
+                        None => opening.await,
+                    };
                     let _ = workbench.update(cx, |workbench, _| {
                         if let Some(index) = workbench.wait_replacing.iter().position(|replacing| *replacing == path) {
                             workbench.wait_replacing.swap_remove(index);
@@ -538,10 +545,20 @@ impl Workbench {
     /// windowsMainService.ts `handleWaitMarkerFile`: the window used for `--wait` closed, so every marker it holds is
     /// deleted. A wait whose files are all still opening is refused, as none showed.
     pub(super) fn delete_wait_markers(&mut self) {
+        self.take_waits_to_complete().into_iter().for_each(Wait::complete);
+    }
+
+    /// Every wait of the window whose marker is to be deleted; the others are refused.
+    pub(super) fn take_waits_to_complete(&mut self) -> Vec<Wait> {
+        let mut waits = std::mem::take(&mut self.waits);
+        waits.extend(std::mem::take(&mut self.wait_files).into_iter().map(|files| files.wait));
         for opening in std::mem::take(&mut self.opening_waits) {
-            opening.end();
+            match opening.opened.get() {
+                true => waits.extend(opening.wait.take()),
+                false => opening.end(),
+            }
         }
-        std::mem::take(&mut self.waits).into_iter().chain(std::mem::take(&mut self.wait_files).into_iter().map(|files| files.wait)).for_each(Wait::complete);
+        waits
     }
 }
 
