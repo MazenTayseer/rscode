@@ -208,6 +208,8 @@ struct OffscreenState {
     /// What GTK painted since the last upload, in device pixels from the view's origin.
     damage: Option<Bounds<DevicePixels>>,
     keyboard: bool,
+    /// The view was sent Control's press and not its release (`send_control`).
+    control: bool,
     hovered: bool,
     pressed: bool,
 }
@@ -369,6 +371,7 @@ impl Offscreen {
                 (std::mem::replace(&mut state.hovered, hovered), state.pressed)
             };
             if hovered || pressed {
+                view.sync_control(event.modifiers);
                 // Only a press the view received makes a drag: a button pressed outside it and dragged over it is a hover, as
                 // X's implicit grab keeps such a move from the view.
                 view.send_pointer(gdk_pointer(Pointer::Move { held: event.pressed_button.filter(|_| pressed) }, event.modifiers), event.position - origin);
@@ -396,6 +399,7 @@ impl Offscreen {
             }
             cx.stop_propagation();
             let (x, y) = gdk_scroll_delta(event.delta);
+            view.sync_control(event.modifiers);
             view.send_scroll(event.position - origin, x, y, event.modifiers);
         });
     }
@@ -484,8 +488,41 @@ impl Offscreen {
     fn release_keyboard(self: &Rc<Self>) {
         // Keys typed for the page before it gave the keyboard up are still its own.
         self.release_held_keys();
+        if self.state.borrow().keyboard {
+            self.send_control(false);
+        }
         if std::mem::replace(&mut self.state.borrow_mut().keyboard, false) {
             self.send_focus(false);
+        }
+    }
+
+    /// Presses or releases Control in the view with the keyboard, as the keyboard does upstream: Chromium hands a page
+    /// Control's own `keydown` and `keyup`, which PDF.js watches to tell a Ctrl+wheel (a zoom step) from a pinch
+    /// (`_isCtrlKeyDown`, rscode#1218). GPUI reports a lone modifier as a modifiers change, which reaches no element
+    /// while the page has the keyboard (GPUI's focus is blurred), so the pointer events over the view, which carry the
+    /// modifiers, bring Control's state with them, before the view gets them.
+    fn sync_control(&self, modifiers: gpui::Modifiers) {
+        if self.state.borrow().keyboard {
+            self.send_control(modifiers.control);
+        }
+    }
+
+    fn send_control(&self, down: bool) {
+        if std::mem::replace(&mut self.state.borrow_mut().control, down) == down {
+            return;
+        }
+        let Some(target) = self.web.window() else { return };
+        let Some(keyval) = keyval_from_name("Control_L") else { return };
+        let keymap = gdk::Keymap::for_display(&target.display());
+        let keycode = keymap.and_then(|keymap| keymap.entries_for_keyval(keyval).first().map(|key| key.keycode())).unwrap_or(0);
+        // GDK's state is the modifiers before the event: none for the press, Control for the release.
+        let (kind, state) = if down { (gdk::ffi::GDK_KEY_PRESS, 0) } else { (gdk::ffi::GDK_KEY_RELEASE, gdk::ffi::GDK_CONTROL_MASK) };
+        // SAFETY: a new key event, filled through its union member; it owns the window reference.
+        unsafe {
+            let event = gdk::ffi::gdk_event_new(kind);
+            let key = &mut (*event).key;
+            (key.window, key.send_event, key.keyval, key.hardware_keycode, key.state, key.is_modifier) = (target.to_glib_full(), 1, keyval, keycode as u16, state, 1);
+            dispatch(event, true);
         }
     }
 
@@ -870,6 +907,8 @@ fn on_press(window: &mut Window, hitboxes: Rc<Vec<Hitbox>>, press: impl Fn(&Mous
 
 #[cfg(test)]
 mod press_tests;
+#[cfg(test)]
+mod control_tests;
 
 /// `region` (device pixels) of `surface` as straight-alpha BGRA rows into `out`, and their stride, when `surface` is an
 /// ARGB32 image surface holding all of `region`: its rows are copied straight out, without the paint, the surface and

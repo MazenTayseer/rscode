@@ -1355,3 +1355,32 @@ fn workbench_open_shows_a_notebook_in_the_modal_group(cx: &mut TestAppContext) {
         assert!(list.bounds().size.height > gpui::px(0.), "the modal draws the notebook list");
     });
 }
+
+/// codeCellViewModel.ts `editorHeight`: a code cell's editor is as tall as its lines, so it never scrolls. At a
+/// fractional display scale its box rounds to whole device pixels, which must not leave it shorter than its lines
+/// (rscode#808: at 125% every cell drew a vertical scrollbar with the 19px lines of the default 14px font).
+#[gpui::test]
+fn a_code_cell_editor_fits_its_lines_at_a_fractional_display_scale(cx: &mut TestAppContext) {
+    let cells: Vec<_> = (1..=5).map(|lines| json!({ "cellKind": 2, "language": "python", "source": vec!["x = 1"; lines].join("\n"), "outputs": [], "metadata": {} })).collect();
+    let (workbench, cx, _) = workbench_with_cells(json!(cells), cx);
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.lineHeight", json!(19)));
+    for scale in [1.25, 1.5, 1.75] {
+        cx.simulate_scale_factor_change(scale);
+        for index in 0..5 {
+            // Each cell in turn takes the focus and lays out at the height its body gives it.
+            workbench.update_in(cx, |workbench, window, cx| {
+                let tab = workbench.host.notebooks.editors[0].tab_model_id;
+                let handle = workbench.host.notebooks.models[0].cells[index].handle;
+                workbench.focus_notebook_cell(tab, handle, true, window, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| drop(window.draw(cx)));
+            workbench.read_with(cx, |workbench, _| {
+                let viewport = workbench.editors.viewport;
+                let editor = workbench.editors.active().unwrap();
+                let (needed, content) = (editor.vertical_scrollbar(viewport).needed, editor.scroll_height(viewport));
+                assert!(!needed, "at {scale}x the cell of {} lines ({content}px) scrolls in a {}px box", index + 1, viewport.height);
+            });
+        }
+    }
+}

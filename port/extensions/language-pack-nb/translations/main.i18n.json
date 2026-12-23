@@ -658,6 +658,9 @@
 			"TypeParameter": "typeparameter",
 			"Variable": "variabel"
 		},
+		"vs/editor/common/languages/modesRegistry": {
+			"plainText.alias": "Ren tekst"
+		},
 		"vs/editor/common/standaloneStrings": {
 			"acceptSuggestAction": "Bruk Godta forslag{0} for å godta det valgte forslaget.",
 			"announceCursorPosition": "Kjør kommandoen Les opp markørposisjon{0} for å høre gjeldende linje og kolonne.",
@@ -4982,6 +4985,8 @@
 			"openLogsFolder": "Åpne loggmappen"
 		},
 		"vs/workbench/contrib/markers/browser/markers.contribution": {
+			"copyMarker": "Kopier",
+			"copyMessage": "Kopier melding",
 			"miMarker": "&&Problemer",
 			"noProblems": "Ingen problemer",
 			"problems": "Problemer",

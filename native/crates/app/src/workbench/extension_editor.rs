@@ -140,7 +140,7 @@ impl Workbench {
 
     /// After a change: editors whose extension was uninstalled keep their gallery entry; the markdown stays.
     pub(super) fn refresh_extension_editors(&mut self) {
-        let open: Vec<PathBuf> = self.editors.editors.iter().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone()).collect();
+        let open: Vec<PathBuf> = self.editors.all_tabs().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone()).collect();
         self.extension_editors.retain(|editor| open.contains(&editor.path));
         self.refresh_extension_changelogs();
     }

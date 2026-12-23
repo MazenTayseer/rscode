@@ -326,6 +326,12 @@ impl Workbench {
             }
             return;
         };
+        // The listener the editor's last frame saved runs until the next frame: an editor closed since then has no
+        // listeners upstream, so its move does nothing (#1501). Checked before `with_code_editor`, which would park
+        // an area for it.
+        if self.editors.editor_by_id(model_id).is_none() {
+            return;
+        }
         self.with_code_editor(model_id, |workbench| {
             let target = match workbench.active_editor_text_at(origin, event.position, window) {
                 (line, visible, true) => MouseTarget::Text { line, visible },

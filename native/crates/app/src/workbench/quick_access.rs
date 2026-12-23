@@ -192,6 +192,11 @@ impl Workbench {
             workbench.show_quick_access("", true, true, window, cx);
             Outcome::done()
         });
+        // quickAccessActions.ts: Quick Open with the second pick active, so Enter opens the previous editor.
+        self.commands.register("workbench.action.quickOpenPreviousEditor", |workbench, _, window, cx| {
+            workbench.show_quick_access_activating("", false, false, crate::quick_input::ItemActivation::Second, window, cx);
+            Outcome::done()
+        });
         self.commands.register("workbench.action.gotoLine", |workbench, _, window, cx| {
             workbench.show_quick_access(goto_line::GO_TO_LINE_PREFIX, false, false, window, cx);
             Outcome::done()

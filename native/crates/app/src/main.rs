@@ -306,13 +306,9 @@ fn main() -> anyhow::Result<()> {
     // windowsMainService.ts keeps the path as given (no realpath), so /var stays /var on macOS; a file path alone
     // opens an empty window with the file.
     let mut command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
-    // The first start has no window to remove from: windowsMainService.ts opens the folders instead.
-    command_line.without_window();
     if let Some(wait) = &mut command_line.files.wait {
         wait.own = true;
     }
-    let workspace = command_line.workspaces.into_iter().next().map(Workspace::open).or_else(|| command_line.folder_uris.into_iter().next().map(Workspace::folder_uri));
-    let files = command_line.files;
     let development = ExtensionDevelopment::from_args(&args)?;
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
     let open_url = flag_value("--open-url");
@@ -343,7 +339,7 @@ fn main() -> anyhow::Result<()> {
     // Read once: a change of argv.json needs a restart, as upstream.
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
-    let startup = WindowRequest { workspace, files, development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() };
+    let startup = startup_requests(command_line, WindowRequest { development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() });
     #[cfg(target_os = "macos")]
     touch_bar::ignore_stale_finder_observations();
     let application = application();
@@ -396,10 +392,15 @@ fn main() -> anyhow::Result<()> {
         for window in restored {
             open_window_or_log(restored_request(window), cx);
         }
-        if opens_startup && let Err(error) = open_window(startup, cx) {
-            eprintln!("{error:#}");
-            workbench::command_line::wait_for_refusals();
-            std::process::exit(1);
+        if opens_startup {
+            let (opened, files_window) = open_startup_windows(startup, |request| open_window(request, cx));
+            if opened == 0 && cx.windows().is_empty() {
+                workbench::command_line::wait_for_refusals();
+                std::process::exit(1);
+            }
+            if let Some(handle) = files_window {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
         }
         // app.ts `resolveShellEnvironment(..., notifyOnError: true)` once the first window opened: to the focused one.
         if let Some(message) = shell_env_error
@@ -466,6 +467,54 @@ pub(crate) struct WindowRequest {
     /// The title bar style of a window that loads again (`load_in_window`): the frame it was created with, though
     /// `window.titleBarStyle` changed meanwhile (title_bar_style.rs).
     pub native_title_bar: Option<bool>,
+}
+
+/// windowsMainService.ts `open`: focus the window with files after opening the other workspaces.
+fn open_startup_windows<T>(requests: impl Iterator<Item = WindowRequest>, mut open: impl FnMut(WindowRequest) -> anyhow::Result<T>) -> (usize, Option<T>) {
+    let mut opened = 0;
+    let mut files_window = None;
+    for request in requests {
+        let has_files = !request.files.is_empty();
+        match open(request) {
+            Ok(handle) => {
+                opened += 1;
+                if has_files {
+                    files_window = Some(handle);
+                }
+            }
+            Err(error) => eprintln!("[windows] opening a window: {error:#}"),
+        }
+    }
+    // Only the first request can have files. A lone successful window already has focus.
+    (opened, files_window.filter(|_| opened > 1))
+}
+
+/// windowsMainService.ts `open`: one window per workspace, with files and the wait marker on the first only.
+fn startup_requests(mut command_line: workbench::command_line::CommandLine, mut first: WindowRequest) -> impl Iterator<Item = WindowRequest> {
+    command_line.without_window();
+    let multiple = command_line.workspaces.len() + command_line.folder_uris.len() > 1;
+    let workspaces = command_line.workspaces.into_iter().map(Workspace::open).chain(command_line.folder_uris.into_iter().map(Workspace::folder_uri));
+    // windowsMainService.ts `doOpen` keeps the first occurrence across paths and --folder-uri.
+    let mut seen = std::collections::HashSet::new();
+    let mut workspaces = workspaces.filter(move |workspace| {
+        !multiple || seen.insert(match &workspace.file {
+            Some(file) => config::workspace::local_folder_key(file),
+            None => config::workspace::folder_key(&workspace.folders[0]),
+        })
+    });
+    first.workspace = workspaces.next();
+    first.files = command_line.files;
+    let profile = first.profile.clone();
+    let development = first.development.clone();
+    // The environment only: the inspect port would be one for every host and `debug_id` finds the debugged window.
+    let host_env = first.host_debug.env.clone();
+    std::iter::once(first).chain(workspaces.map(move |workspace| WindowRequest {
+        workspace: Some(workspace),
+        profile: profile.clone(),
+        development: development.clone(),
+        host_debug: ExtensionHostDebug { env: host_env.clone(), ..ExtensionHostDebug::default() },
+        ..WindowRequest::default()
+    }))
 }
 
 /// `--profile <name>` and `--profile-temp`: windowsMainService.ts `forceProfile` and `forceTempProfile`, given only
@@ -538,15 +587,21 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
-    // No workbench holds the files until the window is open.
+    refuse_unopened(request, |request| open_prepared_window(request, cx))
+}
+
+/// Refuses the `--wait` of `request` when `open` fails: no workbench holds the files until the window is open.
+fn refuse_unopened<T>(request: WindowRequest, open: impl FnOnce(WindowRequest) -> anyhow::Result<T>) -> anyhow::Result<T> {
     let wait = request.files.wait.clone();
-    let refuse = |error: anyhow::Error| {
-        if let Some(wait) = wait.clone() {
+    open(request).inspect_err(|_| {
+        if let Some(wait) = wait {
             wait.refuse();
         }
-        error
-    };
-    let (prepared, ui) = prepare_window(request, cx).map_err(refuse)?;
+    })
+}
+
+fn open_prepared_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
+    let (prepared, ui) = prepare_window(request, cx)?;
     let (mut options, minimized, simple_full_screen) = window_options(&prepared, ui, cx);
     // windowImpl.ts `setFullScreen`: restore the window first so GPUI does not open a native full-screen Space.
     let enters_simple_full_screen = match options.window_bounds {
@@ -568,7 +623,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             workbench.report_startup_timings(None, cx);
             workbench
         })
-    }).map_err(refuse)?;
+    })?;
     if minimized {
         window.update(cx, |_, window, _| window.minimize_window())?;
     }

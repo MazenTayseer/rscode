@@ -80,6 +80,101 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A window with `a.txt` (`café`) split into two groups and drawn, the right one focused: the workspace folder to
+/// remove, the left group, its editor's model id, the window point on its `é` and the character width. The left
+/// editor is unfocused, so its frame saves its own mouse-move listener.
+fn split_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, u32, u32, gpui::Point<gpui::Pixels>, f32) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-hover-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    // `nonBasicASCII` highlights the `é`, so a move over it shows a hover. An emptied group stays, so its
+    // listener runs into the editor that is gone, not into a group that is gone.
+    std::fs::write(dir.join("User/settings.json"), r#"{ "editor.unicodeHighlight.nonBasicASCII": true, "workbench.editor.closeEmptyGroups": false }"#).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "café\n").unwrap();
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
+    cx.run_until_parked();
+    let (left, left_id) = workbench.update(cx, |workbench, _| {
+        let left = workbench.groups_in_grid_order()[0];
+        assert_ne!(workbench.editors.id, left, "the right group is focused");
+        (left, workbench.with_group(left, |workbench| workbench.editors.active().unwrap().model_id))
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (content_left, char_width, line_height) = workbench.update_in(cx, |workbench, window, _| {
+        workbench.with_group(left, |workbench| {
+            let metrics = workbench.editor_metrics(workbench.editors.active().unwrap(), window);
+            (metrics.content_left(), metrics.char_width, metrics.line_height)
+        })
+    });
+    let bounds = cx.debug_bounds(format!("text-area-{left_id}").leak()).unwrap();
+    let on_char = bounds.origin + point(gpui::px(content_left + 3.25 * char_width), gpui::px(line_height / 2.));
+    (workbench, cx, dir, left, left_id, on_char, char_width)
+}
+
+/// contentHoverController.ts's mouse listeners go with their editor (`dispose`). Here the listener another group's
+/// editor saved in the last frame still runs for a move that comes before the next frame, after that editor closed:
+/// the move does nothing, and the hover it showed goes with the next frame (#1501).
+#[gpui::test]
+fn a_move_for_an_editor_closed_since_the_last_frame_does_nothing(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, left, left_id, on_char, char_width) = split_window(cx, "closed-editor");
+    let modifiers = gpui::Modifiers::default();
+    // The listener is there: a move over the `é` shows the left editor's hover.
+    cx.simulate_mouse_move(on_char, None, modifiers);
+    cx.executor().advance_clock(Duration::from_millis(1000));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.content_hover.shown.as_ref().map(|shown| shown.anchor.model_id), Some(left_id)));
+    // No new frame, and hence no new mouse listeners, between the close and the move.
+    cx.update(|window, cx| {
+        workbench.update(cx, |workbench, cx| workbench.with_group(left, |workbench| drop(workbench.execute_command("workbench.action.closeActiveEditor", Vec::new(), window, cx))));
+        let moved = point(on_char.x + gpui::px(char_width / 4.), on_char.y);
+        window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: moved, pressed_button: None, modifiers }), cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(1000));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        assert!(workbench.with_group(left, |workbench| workbench.editors.active().is_none()), "the left editor closed and its group stayed");
+        assert!(workbench.content_hover.shown.is_none() && workbench.content_hover.operation.is_none(), "the closed editor's hover goes with the next frame");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mergeEditorInput.ts keeps its result in a model without a tab (`models`), which the merge editor still shows: with
+/// the focus in an input, the unfocused result keeps its hover.
+#[gpui::test]
+fn a_move_over_an_unfocused_merge_result_reaches_its_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, ..) = split_window(cx, "merge-result");
+    for name in ["base", "incoming", "current", "result"] {
+        std::fs::write(dir.join(name), format!("{name}\n")).unwrap();
+    }
+    let uri = |name: &str| crate::editor::uri_value("file", &dir.join(name));
+    let args = serde_json::json!({ "base": uri("base"), "input1": { "uri": uri("incoming") }, "input2": { "uri": uri("current") }, "output": uri("result") });
+    for (command, args) in [("_open.mergeEditor", vec![args]), ("mergeEditor.toggleBetweenInputs", Vec::new())] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, args, window, cx)));
+        cx.run_until_parked();
+    }
+    let result_id = workbench.read_with(cx, |workbench, _| {
+        let result = workbench.editors.models.iter().find(|model| model.document().path == dir.join("result")).expect("the result has no tab").model_id;
+        assert_ne!(workbench.editors.active().unwrap().model_id, result, "an input has the focus");
+        result
+    });
+    let over_result = cx.debug_bounds(format!("text-area-{result_id}").leak()).unwrap().center();
+    cx.simulate_mouse_move(over_result, None, gpui::Modifiers::default());
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.content_hover.last_move.map(|mouse| mouse.position), Some(over_result.map(f32::from))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A window with `a.txt` open, the workspace folder to remove and the messages to the host.
 fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     open_text(cx, name, "text\n")

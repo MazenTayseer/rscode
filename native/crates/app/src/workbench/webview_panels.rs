@@ -633,6 +633,10 @@ impl Workbench {
             "did-blur" => panel.focused = false,
             "did-focus" => {
                 panel.focused = true;
+                if panel.media.is_some() {
+                    self.media_preview_focused(&event.id, cx);
+                }
+                let panel = self.webview_panel_mut(&event.id).expect("found above");
                 // The right click that opened this webview's menu focused the page; the host page polls its focus
                 // every 250ms (pre/index.html `trackFocus`), so this comes after the menu took the focus, which it keeps.
                 if its_menu_open {
@@ -1014,7 +1018,12 @@ impl WebviewPanel {
 
     /// One side of a side by side custom editor diff: the diff, not this webview, is the active editor.
     pub(super) fn is_diff_side(&self) -> bool {
-        self.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side != super::custom_editors::DiffSide::Inline)
+        self.diff_part().is_some_and(|part| part.side != super::custom_editors::DiffSide::Inline)
+    }
+
+    /// The part of a diff the webview shows.
+    pub(super) fn diff_part(&self) -> Option<&super::custom_editors::DiffPart> {
+        self.custom.as_ref()?.diff.as_ref()
     }
 
     pub(super) fn shows(&self, editor: &OpenEditor) -> bool {

@@ -234,7 +234,7 @@ impl Workbench {
             self.insert_moved_editor(editor);
         }
         for (source, copy) in copied {
-            self.copy_custom_text_editor(source, copy);
+            self.copy_custom_text_editor(source, copy, cx);
         }
         if let (Transfer::CopyGroup | Transfer::MoveGroup, Some(active)) = (transfer, active) {
             self.editors.activate(active.min(self.editors.editors.len().saturating_sub(1)));

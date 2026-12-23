@@ -653,6 +653,18 @@ impl Workbench {
             }
             Outcome::done()
         });
+        // terminal.clipboard.contribution.ts `copyAndClearSelection` (Windows Ctrl+C with a selection): copy, then clear
+        // the selection so the next Ctrl+C reaches the shell as SIGINT.
+        self.commands.register("workbench.action.terminal.copyAndClearSelection", |workbench, _, _, cx| {
+            let Some(instance) = workbench.terminal_view.active_instance_mut() else { return Outcome::done() };
+            if let Some(text) = instance.selection_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            instance.term.clear_selection();
+            workbench.sync_terminals_to_host();
+            cx.notify();
+            Outcome::done()
+        });
         // terminal.clipboard.contribution.ts: both commands return the paste's promise, settled once the prompt is
         // answered.
         self.commands.register("workbench.action.terminal.paste", |workbench, _, window, cx| match workbench.terminal_view.active_instance_id() {

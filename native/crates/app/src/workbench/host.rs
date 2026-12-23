@@ -415,7 +415,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         eprintln!("[windows] the command line opens nothing");
         return false;
     }
-    // Without a window to remove from, `--remove` folders open (windowsMainService.ts `doOpen`).
+    // Without a window to add to or remove from, `--add` and `--remove` folders open (windowsMainService.ts `open`).
     if last_active.is_none() {
         command_line.without_window();
     }
