@@ -425,6 +425,24 @@ fn a_folder_opened_in_this_window_keeps_the_window_and_releases_the_old_workbenc
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn a_folder_opened_in_a_full_screen_window_keeps_it_in_full_screen(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-full-screen-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, window) = empty_window(cx);
+    toggle_full_screen(&workbench, window, cx);
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    workbench.update_in(vcx, |workbench, window, cx| workbench.open_window(vec![crate::workbench::workspace_actions::Openable::Workspace(dir.clone())], None, false, window, cx));
+    drop(workbench);
+    cx.run_until_parked();
+    assert_eq!(cx.windows(), [window]);
+    let loaded = cx.update(|cx| window.downcast::<Workbench>().unwrap().entity(cx)).unwrap();
+    assert_eq!(loaded.read_with(cx, |workbench, _| workbench.workspace_location()), Some(dir.clone()));
+    assert_eq!(full_screen_states(&loaded, window, cx), (true, true, true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// windowImpl.ts `reload` loads the same BrowserWindow again: reload after reload, one window with the same id and a
 /// new workbench.
 #[gpui::test]
