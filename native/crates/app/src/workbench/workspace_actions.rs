@@ -16,6 +16,7 @@ use super::lifecycle::ShutdownReason;
 use crate::CliProfile;
 use crate::commands::Outcome;
 use crate::dialog;
+use crate::editor_history::file_uri_string;
 use crate::file_dialog::FileDialog;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, path_label};
@@ -249,6 +250,10 @@ impl Workbench {
         let mut workspaces = Vec::new();
         for openable in openables {
             if !openable.path().exists() {
+                // `doResolveFilePath`: a path that does not exist anymore leaves the recent list.
+                let uri = file_uri_string(openable.path());
+                recently_opened::remove(&mut self.shared_storage.lock().unwrap(), &[&uri]);
+                self.recently_opened_changed(window, cx);
                 let detail = crate::nls::localize_args("vs/platform/windows/electron-main/windowsMainService#pathNotExistDetail", "The path '{0}' does not exist on this computer.", &[&path_label(openable.path(), None)]);
                 let _ = dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Info, &crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#pathNotExistTitle"), "Path does not exist"), Some(&detail), &[&crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#ok"), "&&OK")], None, cx);
                 continue;
