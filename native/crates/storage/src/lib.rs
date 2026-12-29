@@ -675,6 +675,16 @@ mod tests {
         opened_erroneous
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sqlite_supports_clientdata() {
+        assert!(
+            rusqlite::version_number() >= 3_044_000,
+            "SQLite {} lacks sqlite3_set_clientdata",
+            rusqlite::version()
+        );
+    }
+
     #[test]
     fn basics() {
         let dir = test_dir("basics");
