@@ -7,7 +7,7 @@ name: CI
 # Outside CI: ui-pair, pixel-check and api-tests need the reference app and a GUI session (port/tools/infra/studio --lane).
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci-check/**']
   pull_request:
   workflow_dispatch:
 
